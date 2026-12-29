@@ -1,0 +1,206 @@
+import asyncio
+
+from threading import Event
+from typing import Self, cast
+from contextlib import aclosing
+
+from collections.abc import (AsyncIterator, AsyncGenerator)
+
+from .config import Config, GenerationConfig
+from .models.manager import ModelManager
+from .models.backends.pytorch import PyTorchBackend, TextModel
+from .models.inference import (generate_text, create_streamer)
+from .context import (prompt_budget, trim_history)
+
+from .conversation import Conversation
+
+from .core.coordinator import Coordinator
+from .core.errors import AxonError
+from .core.validation import (validate_message, validate_reply, require_model)
+
+
+class Axon:
+    # Store the model manager for reuse across requests.
+    def __init__(self, manager: ModelManager) -> None:
+        """The caller or Axon.from_config() supplies the ModelManager instance."""
+        self._manager = manager
+
+    # Create an Axon instance with a PyTorch backend.
+    @classmethod
+    def from_config(cls, config: Config) -> Self:
+        """The CLI passes the config instance imported from config.py."""
+        manager = ModelManager(config)
+        manager.register_backend("pytorch", PyTorchBackend(config.instance.model_path))
+        return cls(manager)
+
+    # Return the active configuration.
+    @property
+    def config(self) -> Config:
+        """self.config refers to the Config instance stored by ModelManager."""
+        return self._manager.config
+
+    # Load the models marked for startup.
+    async def start(self) -> None:
+        await self._manager.load_all()
+
+    # Unload all models held by the manager.
+    async def shutdown(self) -> None:
+        await self._manager.unload_all()
+
+    # Load the selected model and build a prompt that fits its context window.
+    async def _prepare_turn(
+        self, name: str, session: Conversation, text: str, coordinator: Coordinator
+    ) -> tuple[TextModel, str]:
+        """chat() or stream_chat() creates the Coordinator for this turn."""
+        validate_message(text)
+
+        messages = session.get_messages()
+        messages.append({"role": "user", "content": text})
+
+        loaded = await coordinator.run("model", lambda: self._manager.load(name))
+        resource = require_model(loaded, TextModel, name)
+
+        budget = prompt_budget(self.config, name)
+
+        prompt = await coordinator.run(
+            "context",
+            lambda: asyncio.to_thread(trim_history, resource.tokenizer, messages, budget),
+        )
+
+        if not isinstance(prompt, str):
+            raise TypeError("Expected a text prompt.")
+
+        return (resource, prompt)
+
+    # Generate a complete reply to a standalone prompt.
+    async def generate(self, name: str, text: str) -> str:
+        """ModelManager.load() supplies the TextModel and its tokenizer."""
+        resource = require_model(await self._manager.load(name), TextModel, name)
+
+        return await self._generate(resource, text, self.config.generation)
+
+    # Run inference in a worker thread and signal it to stop on cancellation.
+    @staticmethod
+    async def _generate(resource: TextModel, text: str, settings: GenerationConfig) -> str:
+        """generate() and chat() pass self.config.generation as settings."""
+        stop = Event()
+
+        task = asyncio.create_task(asyncio.to_thread(
+            generate_text,
+            resource.model,
+            resource.tokenizer,
+            text,
+            settings,
+            stop=stop,
+        ))
+
+        try:
+            return await asyncio.shield(task)
+
+        except asyncio.CancelledError:
+            stop.set()
+            await task
+            raise # asyncio.CancelledError
+
+    # Stream a standalone reply one chunk at a time.
+    async def stream_generate(self, name: str, text: str) -> AsyncIterator[str]:
+        resource = require_model(await self._manager.load(name), TextModel, name)
+
+        async with aclosing(self._stream_generate(resource, text, self.config.generation)) as stream:
+            async for chunk in stream:
+                yield chunk
+
+    # Yield text from the worker and stop it when the stream closes.
+    @staticmethod
+    async def _stream_generate(
+        resource: TextModel, text: str, settings: GenerationConfig
+    ) -> AsyncGenerator[str, None]:
+        """create_streamer() in models/inference.py supplies the Transformers streamer."""
+        stop = Event()
+
+        streamer = create_streamer(resource.tokenizer)
+
+        # Feed generated tokens into the streamer from the worker thread.
+        def produce() -> None:
+            try:
+                generate_text(
+                    resource.model,
+                    resource.tokenizer,
+                    text,
+                    settings,
+                    streamer,
+                    stop=stop,
+                )
+            except Exception:
+                streamer.end()
+                raise # Original generation exception
+
+        task = asyncio.create_task(asyncio.to_thread(produce))
+
+        try:
+            async for chunk in streamer:
+                if chunk:
+                    yield chunk
+        finally:
+            stop.set()
+            await task
+
+    # Generate a reply and save the completed turn in conversation history.
+    async def chat(self, name: str, session: Conversation, text: str) -> str:
+        """The caller supplies the Conversation, and session.turn() yields its revision."""
+        async with session.turn() as revision:
+            coordinator = Coordinator(self.config.checkpoints)
+
+            resource, prompt = await self._prepare_turn(name, session, text, coordinator)
+
+            result = await coordinator.run(
+                "generation", lambda: self._generate(resource, prompt, self.config.generation)
+            )
+
+            reply = cast(str, result)
+
+            session.commit_turn(revision, text, reply)
+
+            return reply
+
+    # Stream the reply and save the turn only after generation succeeds.
+    async def stream_chat(self, name: str, session: Conversation, text: str) -> AsyncIterator[str]:
+        """asyncio.create_task() builds the Task from the coordinator.run() coroutine."""
+        async with session.turn() as revision:
+            coordinator = Coordinator(self.config.checkpoints)
+
+            resource, prompt = await self._prepare_turn(name, session, text, coordinator)
+
+            queue: asyncio.Queue[str | None] = asyncio.Queue()
+            chunks: list[str] = []
+
+            # Queue each chunk for delivery and return the full reply to the coordinator.
+            async def produce() -> str:
+                """The enclosing stream_chat() call supplies the queue and chunks list."""
+                if chunks:
+                    raise AxonError("Cannot retry a partially streamed reply.")
+
+                stream = self._stream_generate(resource, prompt, self.config.generation)
+
+                async with aclosing(stream):
+                    async for chunk in stream:
+                        chunks.append(chunk)
+                        queue.put_nowait(chunk)
+
+                return "".join(chunks)
+
+            task = asyncio.create_task(coordinator.run("generation", produce))
+            task.add_done_callback(lambda _: queue.put_nowait(None))
+
+            try:
+                while (chunk := await queue.get()) is not None:
+                    yield chunk
+
+            except BaseException:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise # Preserve cancellation or early closure.
+
+            reply = cast(str, await task)
+
+            session.commit_turn(revision, text, reply)
