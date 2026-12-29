@@ -1,0 +1,4 @@
+/instances/
+.env
+__pycache__/
+.venv/
