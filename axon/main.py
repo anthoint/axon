@@ -3,7 +3,7 @@ import asyncio
 from .config import Config, config
 from .conversation import Conversation
 from .runtime import Axon
-from .core.errors import InvalidMessageError
+from .core.errors import AxonError
 
 
 # Show the active configuration once at startup
@@ -25,9 +25,14 @@ def show_startup(settings: Config) -> None:
     print(f"Streaming: {'Enabled' if runtime.enable_streaming else 'Disabled'}")
     print(f"Temperature: {generation.temperature if generation.do_sample else 'Off'}")
     print(f"Max new tokens: {generation.max_new_tokens}")
-    print(f"Request timeout: {runtime.request_timeout:g}s")
 
-    print("\nCHECKPOINTS")
+    if runtime.enable_streaming:
+        print(f"First token timeout: {runtime.first_token_timeout:g}s")
+        print(f"Idle timeout: {runtime.inter_token_timeout:g}s")
+    else:
+        print(f"Request timeout: {runtime.request_timeout:g}s")
+
+    print("\nCHECKPOINT DEFAULTS")
     for name, policy in settings.checkpoints.items():
         print(f"{name:<16} {policy.timeout:4g}s retries={policy.retries}")
 
@@ -41,7 +46,7 @@ async def run(axon: Axon) -> None:
 
     while True:
         # Recieve input without blocking event loop
-        try: 
+        try:
             text = (await asyncio.to_thread(input, "You: ")).strip()
         except EOFError:
             break
@@ -60,9 +65,12 @@ async def run(axon: Axon) -> None:
             print("History cleared.")
             continue
 
+        # Streaming uses the first-token and idle timers
+        timeout = None if settings.enable_streaming else settings.request_timeout
+
         # Enforce total request duration
         try:
-            async with asyncio.timeout(settings.request_timeout):
+            async with asyncio.timeout(timeout):
                 if settings.enable_streaming:
                     print("Axon: ", end="", flush=True)
 
@@ -70,12 +78,12 @@ async def run(axon: Axon) -> None:
                         print(chunk, end="", flush=True)
 
                     print()
-                    
+
                 else:
                     reply = await axon.chat("conversation", session, text)
                     print(f"Axon: {reply}")
 
-        except InvalidMessageError as error:
+        except AxonError as error:
             print(f"\n{error}")
         except TimeoutError:
             print("\nRequest timed out.")

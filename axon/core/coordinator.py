@@ -8,13 +8,16 @@ from .validation import require_key
 from ..config import CheckpointConfig
 
 
-async def _run_with_retries[T](operation: Callable[[], Awaitable[T]], policy: CheckpointConfig, *, fallback: Callable[[], Awaitable[T]] | None = None) -> T:
+async def _run_with_retries[T](operation: Callable[[], Awaitable[T]], policy: CheckpointConfig, *, use_policy_timeout: bool = True, fallback: Callable[[], Awaitable[T]] | None = None) -> T:
     remaining = policy.retries
+
+    # Allow operations to manage their own timeouts.
+    timeout = policy.timeout if use_policy_timeout else None
 
     while True:
         try:
             # Excecute within the configured time limit
-            async with asyncio.timeout(policy.timeout):
+            async with asyncio.timeout(timeout):
                 return await operation()
 
         except (TimeoutError, ConnectionError):
@@ -43,7 +46,7 @@ class Coordinator:
         # Track operations already initiated
         self._started: set[str] = set()
 
-    async def execute(self, name: str, operation: Callable[[], Awaitable[object]], *, fallback: Callable[[], Awaitable[object]] | None = None) -> CompletionStatus:
+    async def execute(self, name: str, operation: Callable[[], Awaitable[object]], *, use_policy_timeout: bool = True, fallback: Callable[[], Awaitable[object]] | None = None) -> CompletionStatus:
         # Retrieve subsystem execution policy
         policy = require_key(self._policies, name, "checkpoint")
 
@@ -54,7 +57,7 @@ class Coordinator:
         self._started.add(name)
 
         try:
-            result = await _run_with_retries(operation, policy, fallback=fallback)
+            result = await _run_with_retries(operation, policy, fallback=fallback, use_policy_timeout=use_policy_timeout)
 
         except asyncio.CancelledError:
             self.checkpoints.cancel(name)
@@ -65,9 +68,9 @@ class Coordinator:
 
         return self.checkpoints.complete(name, result)
 
-    async def run(self, name: str, operation: Callable[[], Awaitable[object]], *, fallback: Callable[[], Awaitable[object]] | None = None) -> object:
+    async def run(self, name: str, operation: Callable[[], Awaitable[object]], *, use_policy_timeout: bool = True, fallback: Callable[[], Awaitable[object]] | None = None) -> object:
         # Execute the subsystem
-        await self.execute(name, operation, fallback=fallback)
+        await self.execute(name, operation, fallback=fallback, use_policy_timeout=use_policy_timeout)
 
         # Retrieve its checkpoint result
         result = await self.checkpoints.wait_for(name)

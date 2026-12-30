@@ -9,7 +9,7 @@ from collections.abc import (AsyncIterator, AsyncGenerator)
 from .config import Config, GenerationConfig
 from .models.manager import ModelManager
 from .models.backends.pytorch import PyTorchBackend, TextModel
-from .models.inference import (generate_text, create_streamer)
+from .models.inference import (generate_text, create_streamer, stream_text)
 from .context import (prompt_budget, trim_history)
 
 from .conversation import Conversation
@@ -143,7 +143,7 @@ class Axon:
         task = self._lifecycle.track(asyncio.create_task(work))
 
         try:
-            async for chunk in streamer:
+            async for chunk in stream_text(streamer, self.config.runtime):
                 if chunk:
                     yield chunk
         finally:
@@ -176,7 +176,9 @@ class Axon:
             with self._lifecycle.request():
                 coordinator = Coordinator(self.config.checkpoints)
 
-                resource, prompt = await self._prepare_turn(name, session, text, coordinator)
+                # Limit the combined wait for required checkpoints.
+                async with asyncio.timeout(self.config.runtime.checkpoint_wait_timeout):
+                    resource, prompt = await self._prepare_turn(name, session, text, coordinator)
 
                 queue: asyncio.Queue[str | None] = asyncio.Queue()
                 chunks: list[str] = []
@@ -195,7 +197,8 @@ class Axon:
 
                     return "".join(chunks)
 
-                work = coordinator.run("generation", produce)
+                # Streaming manages its own first-token and idle timeouts
+                work = coordinator.run("generation", produce, use_policy_timeout=False)
 
                 task = self._lifecycle.track(asyncio.create_task(work))
                 task.add_done_callback(lambda _: queue.put_nowait(None))

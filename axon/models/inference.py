@@ -2,6 +2,7 @@ import torch
 
 from dataclasses import asdict
 from threading import Event
+from collections.abc import AsyncIterator
 
 from transformers import (
     PreTrainedModel, 
@@ -12,7 +13,7 @@ from transformers import (
 )
 
 from .tokenizer import (encode, decode)
-from ..config import GenerationConfig
+from ..config import (GenerationConfig, RuntimeConfig)
 
 class StopOnSignal(StoppingCriteria):
     def __init__(self, stop: Event) -> None:
@@ -53,3 +54,14 @@ def create_streamer(tokenizer: PreTrainedTokenizerBase) -> AsyncTextIteratorStre
         skip_prompt=True,
         skip_special_tokens=True,
     )
+
+# Switch to the idle timeout after the first streamer event.
+async def stream_text(streamer: AsyncTextIteratorStreamer, runtime: RuntimeConfig) -> AsyncIterator[str]:
+    """Axon._stream_generate() supplies the streamer and self.config.runtime."""
+    streamer.timeout = runtime.first_token_timeout
+
+    async for chunk in streamer:
+        streamer.timeout = runtime.inter_token_timeout
+
+        if chunk:
+            yield chunk

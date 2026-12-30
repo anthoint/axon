@@ -59,6 +59,11 @@ class RuntimeConfig:
     enable_streaming: bool = True # Streams output as tokens are generated
     enable_interruption: bool = True # Allows new input to interrupt generation
 
+    # Dynamic timeout configuration
+    first_token_timeout: float = 60.0 # Seconds to wait for the first token
+    inter_token_timeout: float = 5.0 # Maximum seconds between tokens
+    checkpoint_wait_timeout: float = 60.0 # Maximum seconds waiting for required checkpoints
+
 # Logging configuration
 @dataclass(frozen=True, slots=True)
 class LoggingConfig:
