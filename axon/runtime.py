@@ -4,12 +4,12 @@ from threading import Event
 from typing import Self, cast
 from contextlib import aclosing
 
-from collections.abc import (AsyncIterator, AsyncGenerator)
+from collections.abc import (AsyncIterator, AsyncGenerator, Awaitable, Callable)
 
 from .config import Config, GenerationConfig
 from .models.manager import ModelManager
 from .models.backends.pytorch import PyTorchBackend, TextModel
-from .models.inference import (generate_text, create_streamer, stream_text)
+from .models.inference import (CheckpointStreamer, generate_text, create_streamer, stream_text)
 from .context import (prompt_budget, trim_history)
 
 from .conversation import Conversation
@@ -118,11 +118,14 @@ class Axon:
                 yield chunk
 
     # Yield text from the worker and stop it when the stream closes.
-    async def _stream_generate(self, resource: TextModel, text: str, settings: GenerationConfig) -> AsyncGenerator[str, None]:
-        """create_streamer() in models/inference.py supplies the Transformers streamer."""
+    async def _stream_generate(self, resource: TextModel, text: str, settings: GenerationConfig, *, pause_for_checkpoints: bool = False) -> AsyncGenerator[str, None]:
+        """stream_chat() determines whether checkpoint pauses are required."""
         stop = Event()
 
-        streamer = create_streamer(resource.tokenizer)
+        if pause_for_checkpoints:
+            streamer = CheckpointStreamer(resource.tokenizer, stop)
+        else:
+            streamer = create_streamer(resource.tokenizer)
 
         # Feed generated tokens into the streamer from the worker thread.
         def produce() -> None:
@@ -143,11 +146,19 @@ class Axon:
         task = self._lifecycle.track(asyncio.create_task(work))
 
         try:
-            async for chunk in stream_text(streamer, self.config.runtime):
-                if chunk:
-                    yield chunk
+            async for chunk in stream_text(streamer, self.config.runtime.text_stream):
+                yield chunk
+
+                # Resume generation after checkpoint processing.
+                if isinstance(streamer, CheckpointStreamer):
+                    streamer.resume.set()
         finally:
             stop.set()
+
+            # Release paused workers during cancellation.
+            if isinstance(streamer, CheckpointStreamer):
+                streamer.resume.set()
+
             await asyncio.shield(task)
 
     # Generate a reply and save the completed turn in conversation history.
@@ -168,7 +179,7 @@ class Axon:
                 return reply
 
     # Stream the reply and save the turn only after generation succeeds.
-    async def stream_chat(self, name: str, session: Conversation, text: str) -> AsyncIterator[str]:
+    async def stream_chat(self, name: str, session: Conversation, text: str, *, on_chunk: Callable[[str, Coordinator], Awaitable[None]] | None = None) -> AsyncIterator[str]:
         """session.turn() supplies the current conversation revision."""
         self._lifecycle.ensure_open()
 
@@ -176,8 +187,9 @@ class Axon:
             with self._lifecycle.request():
                 coordinator = Coordinator(self.config.checkpoints)
 
-                # Limit the combined wait for required checkpoints.
-                async with asyncio.timeout(self.config.runtime.checkpoint_wait_timeout):
+                wait_timeout = self.config.runtime.text_stream.checkpoint_wait_timeout
+
+                async with asyncio.timeout(wait_timeout):
                     resource, prompt = await self._prepare_turn(name, session, text, coordinator)
 
                 queue: asyncio.Queue[str | None] = asyncio.Queue()
@@ -188,12 +200,17 @@ class Axon:
                     if chunks:
                         raise AxonError("Cannot retry a partially streamed reply.")
 
-                    stream = self._stream_generate(resource, prompt, self.config.generation)
+                    stream = self._stream_generate(resource, prompt, self.config.generation, pause_for_checkpoints=on_chunk is not None)
 
                     async with aclosing(stream):
                         async for chunk in stream:
                             chunks.append(chunk)
                             queue.put_nowait(chunk)
+
+                            # Allow checkpoint processing before generation resumes.
+                            if on_chunk is not None:
+                                async with asyncio.timeout(wait_timeout):
+                                    await on_chunk(chunk, coordinator)
 
                     return "".join(chunks)
 

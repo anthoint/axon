@@ -51,6 +51,13 @@ class GenerationConfig:
     repetition_penalty: float = 1.0 # Discourages repeated tokens when above 1.0
     do_sample: bool = True # Enables randomized token sampling
 
+# Independent timeout settings for each streaming modality.
+@dataclass(frozen=True, slots=True)
+class StreamTimeoutConfig:
+    first_chunk_timeout: float = 60.0 # Maximum wait for inital input
+    idle_timeout: float = 5.0 # Maximum wait between chunks
+    checkpoint_wait_timeout: float = 60.0 # Maximum checkpoint wait
+
 # Runtime configuration
 @dataclass(frozen=True, slots=True)
 class RuntimeConfig:
@@ -59,10 +66,9 @@ class RuntimeConfig:
     enable_streaming: bool = True # Streams output as tokens are generated
     enable_interruption: bool = True # Allows new input to interrupt generation
 
-    # Dynamic timeout configuration
-    first_token_timeout: float = 60.0 # Seconds to wait for the first token
-    inter_token_timeout: float = 5.0 # Maximum seconds between tokens
-    checkpoint_wait_timeout: float = 60.0 # Maximum seconds waiting for required checkpoints
+    # Independent streaming configurations.
+    text_stream: StreamTimeoutConfig = field(default_factory=StreamTimeoutConfig)
+    audio_stream: StreamTimeoutConfig = field(default_factory=StreamTimeoutConfig)
 
 # Logging configuration
 @dataclass(frozen=True, slots=True)

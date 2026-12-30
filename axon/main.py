@@ -27,8 +27,8 @@ def show_startup(settings: Config) -> None:
     print(f"Max new tokens: {generation.max_new_tokens}")
 
     if runtime.enable_streaming:
-        print(f"First token timeout: {runtime.first_token_timeout:g}s")
-        print(f"Idle timeout: {runtime.inter_token_timeout:g}s")
+        print(f"First token timeout: {runtime.text_stream.first_chunk_timeout:g}s")
+        print(f"Idle timeout: {runtime.text_stream.idle_timeout:g}s")
     else:
         print(f"Request timeout: {runtime.request_timeout:g}s")
 

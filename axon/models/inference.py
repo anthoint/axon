@@ -5,15 +5,15 @@ from threading import Event
 from collections.abc import AsyncIterator
 
 from transformers import (
-    PreTrainedModel, 
-    PreTrainedTokenizerBase, 
+    PreTrainedModel,
+    PreTrainedTokenizerBase,
     AsyncTextIteratorStreamer,
     StoppingCriteria,
     StoppingCriteriaList,
 )
 
 from .tokenizer import (encode, decode)
-from ..config import (GenerationConfig, RuntimeConfig)
+from ..config import (GenerationConfig, StreamTimeoutConfig)
 
 class StopOnSignal(StoppingCriteria):
     def __init__(self, stop: Event) -> None:
@@ -48,6 +48,22 @@ def generate_text(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, te
     # Decode only newly generated tokens
     return decode(tokenizer, output[0, prompt_length:])
 
+# Pause generation while Python handles required checkpoints.
+class CheckpointStreamer(AsyncTextIteratorStreamer):
+    def __init__(self, tokenizer: PreTrainedTokenizerBase, stop: Event) -> None:
+        super().__init__(tokenizer, skip_prompt=True, skip_special_tokens=True)
+
+        self._stop = stop
+        self.resume = Event()
+
+    def on_finalized_text(self, text: str, stream_end: bool = False) -> None:
+        self.resume.clear()
+        super().on_finalized_text(text, stream_end)
+
+        # Wait for permission to continue generation
+        if text and not stream_end and not self._stop.is_set():
+            self.resume.wait()
+
 def create_streamer(tokenizer: PreTrainedTokenizerBase) -> AsyncTextIteratorStreamer:
     return AsyncTextIteratorStreamer(
         tokenizer,
@@ -56,12 +72,12 @@ def create_streamer(tokenizer: PreTrainedTokenizerBase) -> AsyncTextIteratorStre
     )
 
 # Switch to the idle timeout after the first streamer event.
-async def stream_text(streamer: AsyncTextIteratorStreamer, runtime: RuntimeConfig) -> AsyncIterator[str]:
-    """Axon._stream_generate() supplies the streamer and self.config.runtime."""
-    streamer.timeout = runtime.first_token_timeout
+async def stream_text(streamer: AsyncTextIteratorStreamer, timeouts: StreamTimeoutConfig) -> AsyncIterator[str]:
+    """Axon._stream_generate() supplies the self.config.runtime.text_stream."""
+    streamer.timeout = timeouts.first_chunk_timeout
 
     async for chunk in streamer:
-        streamer.timeout = runtime.inter_token_timeout
+        streamer.timeout = timeouts.idle_timeout
 
         if chunk:
             yield chunk
