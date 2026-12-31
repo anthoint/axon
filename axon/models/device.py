@@ -5,22 +5,22 @@ from typing import TypedDict
 
 
 def resolve_device(requested: str) -> torch.device:
-    # Automatically select available hardware
+    # Automatically select available hardware.
     if requested == "auto":
         requested = "cuda" if torch.cuda.is_available() else "cpu"
 
-    # Validate supported devices
+    # Validate supported devices.
     if requested not in ("cpu", "cuda"):
         raise ValueError(f"Unsupported device: {requested}.")
 
-    # Prevent unavailable GPU selection
+    # Prevent unavailable GPU selection.
     if requested == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA is unavailable.")
 
     return torch.device(requested)
 
 def resolve_dtype(requested: str, device: torch.device) -> torch.dtype:
-    # Automatically select numerical precision
+    # Automatically select numerical precision.
 
     if requested == "auto":
         if device.type == "cuda":
@@ -28,14 +28,14 @@ def resolve_dtype(requested: str, device: torch.device) -> torch.dtype:
 
         return torch.float32
 
-    # Supported numerical formats
+    # Supported numerical formats.
     types = {
         "float32": torch.float32,
         "float16": torch.float16,
         "bfloat16": torch.bfloat16,
     }
 
-    # Validate requested precision
+    # Validate requested precision.
     dtype = types.get(requested)
 
     if dtype is None:
@@ -44,11 +44,11 @@ def resolve_dtype(requested: str, device: torch.device) -> torch.dtype:
     return dtype
 
 class DeviceInfo(TypedDict):
-    device_type: str # Active compute device
-    name: str # Hardware name
+    device_type: str # Active compute device.
+    name: str # Hardware name.
 
 def get_device_info(device: torch.device) -> DeviceInfo:
-    # Retrieve hardware name
+    # Retrieve hardware name.
     if device.type == "cuda":
         name = torch.cuda.get_device_name(device)
     else:
@@ -64,11 +64,11 @@ class MemoryInfo(TypedDict):
     total_bytes: int 
 
 def get_memory_info(device: torch.device) -> MemoryInfo | None:
-    # Skip devices without any CUDA memory
+    # Skip devices without any CUDA memory.
     if device.type != "cuda":
         return None 
 
-    # Retrieve current GPU memory statistics
+    # Retrieve current GPU memory statistics.
     free, total = torch.cuda.mem_get_info(device)
 
     return {

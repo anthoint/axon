@@ -15,8 +15,8 @@ from ...config import ModelConfig
 
 @dataclass(frozen=True, slots=True)
 class TextModel:
-    model: PreTrainedModel # Loaded neural network
-    tokenizer: PreTrainedTokenizerBase # Associated tokenizer
+    model: PreTrainedModel # Loaded neural network.
+    tokenizer: PreTrainedTokenizerBase # Associated tokenizer.
 
 
 class PyTorchBackend:
@@ -24,17 +24,17 @@ class PyTorchBackend:
         self._directory = directory
 
     async def load(self, settings: ModelConfig) -> TextModel:
-        # Resolve model requirements
+        # Resolve model requirements.
         path = resolve_model_path(settings.source, self._directory)
         device = resolve_device(settings.device)
         dtype = resolve_dtype(settings.dtype, device)
 
-        # Load associated tokenizer and model
+        # Load the tokenizer and model.
         tokenizer = await asyncio.to_thread(load_tokenizer, path)
         model = await asyncio.to_thread(load_model, path, device, dtype)
 
         return TextModel(model=model, tokenizer=tokenizer)
 
     async def unload(self, model: object) -> None:
-        # ModelManager releases its reference
+        # ModelManager releases its reference.
         pass

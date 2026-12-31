@@ -3,7 +3,7 @@ from .conversation import Conversation
 from .core.errors import AxonError
 from .runtime import Axon
 
-# Define the public package interface
+# Define the public package interface.
 __all__ = [
     "Axon",
     "AxonError",

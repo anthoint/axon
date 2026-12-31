@@ -6,9 +6,9 @@ from .runtime import Axon
 from .core.errors import AxonError
 
 
-# Show the active configuration once at startup
+# Show the active configuration once at startup.
 def show_startup(settings: Config) -> None:
-    """main() passes the Config from axon.config"""
+    """main() passes the Config from axon.config."""
     if not (settings.logging.enabled and settings.logging.console):
         return
 
@@ -39,23 +39,23 @@ def show_startup(settings: Config) -> None:
     print("-" * 36)
 
 
-# Main execution loop
+# Main execution loop.
 async def run(axon: Axon) -> None:
     settings = axon.config.runtime
     session = Conversation()
 
     while True:
-        # Recieve input without blocking event loop
+        # Receive input without blocking the event loop.
         try:
             text = (await asyncio.to_thread(input, "You: ")).strip()
         except EOFError:
             break
 
-        # Ignore empty messages
+        # Ignore empty messages.
         if not text:
             continue
 
-        # Terminal commands
+        # Terminal commands.
 
         if text == "/exit" or text == "/quit":
             break
@@ -65,10 +65,10 @@ async def run(axon: Axon) -> None:
             print("History cleared.")
             continue
 
-        # Streaming uses the first-token and idle timers
+        # Streaming uses the first-token and idle timers.
         timeout = None if settings.enable_streaming else settings.request_timeout
 
-        # Enforce total request duration
+        # Apply the request deadline to non-streaming replies.
         try:
             async with asyncio.timeout(timeout):
                 if settings.enable_streaming:
@@ -89,7 +89,7 @@ async def run(axon: Axon) -> None:
             print("\nRequest timed out.")
 
 
-# Manage application lifecycle
+# Manage application lifecycle.
 async def main() -> None:
     axon = Axon.from_config(config)
 
@@ -101,6 +101,6 @@ async def main() -> None:
         await axon.shutdown()
         print(f"Shutting down {axon.config.instance.name}.")
 
-# Application entry point
+# Application entry point.
 if __name__ == "__main__":
     asyncio.run(main())

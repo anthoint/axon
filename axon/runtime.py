@@ -65,7 +65,7 @@ class Axon:
 
         budget = prompt_budget(self.config, name)
 
-        # Keep the worker tracked if the context checkpoint times out
+        # Keep the worker tracked if the context checkpoint times out.
         async def build_prompt() -> str:
             work = asyncio.to_thread(trim_history, resource.tokenizer, messages, budget)
             task = self._lifecycle.track(asyncio.create_task(work))
@@ -78,7 +78,7 @@ class Axon:
 
         return (resource, prompt)
 
-    # Track the entire request, including model loading
+    # Track the entire request, including model loading.
     async def generate(self, name: str, text: str) -> str:
         """ModelManager.load() supplies the TextModel and its tokenizer."""
         with self._lifecycle.request():
@@ -106,7 +106,7 @@ class Axon:
         except asyncio.CancelledError:
             stop.set()
             await asyncio.shield(task)
-            raise # Preserve the caller's cancellation
+            raise # Preserve the caller's cancellation.
 
     # Stream a standalone reply one chunk at a time.
     async def stream_generate(self, name: str, text: str) -> AsyncIterator[str]:
@@ -140,7 +140,7 @@ class Axon:
                 )
             except Exception:
                 streamer.end()
-                raise # Original generation exception
+                raise # Re-raise the original generation exception.
 
         work = asyncio.to_thread(produce)
         task = self._lifecycle.track(asyncio.create_task(work))
@@ -214,7 +214,7 @@ class Axon:
 
                     return "".join(chunks)
 
-                # Streaming manages its own first-token and idle timeouts
+                # Streaming manages its own first-token and idle timeouts.
                 work = coordinator.run("generation", produce, use_policy_timeout=False)
 
                 task = self._lifecycle.track(asyncio.create_task(work))

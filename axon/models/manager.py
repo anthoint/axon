@@ -13,10 +13,10 @@ class ModelManager:
         # Track active model loading tasks.
         self._pending: dict[str, asyncio.Task[object]] = {}
 
-        # Prevents new loading operations during shutdown
+        # Prevent new model loads during shutdown.
         self._shutdown_lock = asyncio.Lock()
 
-        # Limits how many operations can enter a section simultaneously
+        # Limit the number of concurrent model loads.
         self._semaphore = asyncio.Semaphore(config.runtime.max_workers)
 
         self._backends: dict[str, ModelBackend] = {}
@@ -45,7 +45,7 @@ class ModelManager:
 
     # Load and cache one model under its existing lock.
     async def _load(self, name: str) -> object:
-        # Retrieve model configuration
+        # Retrieve model configuration.
         settings = self.config.models.get(name)
 
         if settings is None:
@@ -54,7 +54,7 @@ class ModelManager:
         if not settings.enabled:
             raise RuntimeError(f"Model is disabled: {name}.")
 
-        # Create or retrieve the model's lock
+        # Create or retrieve the model's lock.
         lock = self._locks.setdefault(name, asyncio.Lock())
 
         async with lock:
@@ -64,13 +64,13 @@ class ModelManager:
             if model is not None:
                 return model
 
-            # Retrieve registered backend
+            # Retrieve the registered backend.
             backend = self._backends.get(settings.backend)
 
             if backend is None:
                 raise ValueError(f"Backend '{settings.backend}' is not registered.")
 
-            # Limit concurrent model loading
+            # Limit concurrent model loading.
             async with self._semaphore:
                 model = await backend.load(settings)
 
@@ -87,23 +87,23 @@ class ModelManager:
         return model
 
     async def load_all(self) -> None:
-        # Collect enabled startup models
+        # Collect enabled startup models.
         tasks = [
             self.load(name)
             for name, settings in self.config.models.items()
             if settings.enabled and settings.load_on_startup
         ]
 
-        # Wait for all loading operations to finish
+        # Wait for all loading operations to finish.
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # Propagate loading failures
+        # Propagate loading failures.
         for result in results:
             if isinstance(result, BaseException):
                 raise result
 
     async def unload(self, name: str) -> None:
-        # Retrieve the existing model lock
+        # Retrieve the existing model lock.
         lock = self._locks.get(name)
 
         if lock is None:
@@ -118,16 +118,16 @@ class ModelManager:
             settings = self.config.models[name]
             backend = self._backends[settings.backend]
 
-            # Perform backend-specific cleanup 
+            # Perform backend-specific cleanup.
             await backend.unload(model)
 
-            # Release manager's reference
+            # Release the manager's reference.
             self._models.pop(name, None)
 
     async def unload_all(self) -> None:
         """self._locks contains the per-model locks created by load()."""
         async with self._shutdown_lock:
-            # Wait for active workers before unloading models
+            # Wait for pending loads before unloading models.
             pending = tuple(self._pending.values())
 
             if pending:
@@ -142,7 +142,7 @@ class ModelManager:
                     raise result
                 
     def register_backend(self, name: str, backend: ModelBackend) -> None:
-        # Prevent duplicate backend registrations
+        # Prevent duplicate backend registrations.
         if name in self._backends:
             raise ValueError(f"Backend '{name}' is already registered.")
 

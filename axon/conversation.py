@@ -1,18 +1,12 @@
 import asyncio
 
 from contextlib import asynccontextmanager
-from typing import (Literal, TypedDict)
 
 from collections.abc import AsyncIterator
 
 from .core.errors import AxonError
-from .core.validation import (validate_message, validate_reply)
-
-Role = Literal["system", "user", "assistant"]
-
-class Message(TypedDict):
-    role: Role
-    content: str 
+from .core.types import (Message, Role)
+from .core.validation import (validate_message, validate_chat_message, validate_reply)
 
 class Conversation:
     def __init__(self) -> None:
@@ -20,35 +14,34 @@ class Conversation:
         self._turn_lock = asyncio.Lock()
         self._revision = 0
 
+    # Validate the role and content before updating conversation history.
     def add_message(self, role: Role, content: str) -> None:
-        validate_message(content)
 
-        # Append message to conversation history
-        self._messages.append({
-            "role": role,
-            "content": content,
-        })
+        message: Message = {"role": role, "content": content}
 
+        validate_chat_message(message)
+
+        self._messages.append(message)
         self._revision += 1
 
     def get_messages(self) -> list[Message]:
-        # Return an independent copy of conversation history
+        # Return an independent copy of the conversation history.
         return [message.copy() for message in self._messages]
 
     def clear(self) -> None:
-        # Remove all messages from the current session
+        # Remove all messages from the current session.
         self._messages.clear()
 
         self._revision += 1
 
     @asynccontextmanager
     async def turn(self) -> AsyncIterator[int]:
-        # Allow one active turn per conversation
+        # Allow one active turn per conversation.
         async with self._turn_lock:
             yield self._revision
 
     def commit_turn(self, revision: int, text: str, reply: str) -> None:
-        # Reject outdated conversation results
+        # Reject outdated conversation results.
 
         if revision != self._revision:
             raise AxonError("Conversation changed during generation.")
@@ -56,7 +49,7 @@ class Conversation:
         validate_message(text)
         validate_reply(reply)
 
-        # Commit both messages together
+        # Commit both messages together.
         self._messages.extend([
             {"role": "user", "content": text},
             {"role": "assistant", "content": reply}

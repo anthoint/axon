@@ -2,7 +2,8 @@ import asyncio
 
 from collections.abc import (Awaitable, Callable)
 
-from .checkpoints import (Checkpoints, CompletionStatus)
+from .checkpoints import Checkpoints
+from .types import CheckpointStatus
 from .validation import require_key
 
 from ..config import CheckpointConfig
@@ -16,43 +17,43 @@ async def _run_with_retries[T](operation: Callable[[], Awaitable[T]], policy: Ch
 
     while True:
         try:
-            # Excecute within the configured time limit
+            # Execute within the configured time limit.
             async with asyncio.timeout(timeout):
                 return await operation()
 
         except (TimeoutError, ConnectionError):
-            # Propagate failure when retriees are exhausted
+            # Handle the failure when retries are exhausted.
             if remaining <= 0:
                 if not policy.allow_fallback or fallback is None:
-                    raise # TimeoutError or ConnectionError
+                    raise # Re-raise the original TimeoutError or ConnectionError.
 
-                # Attempt alternative operation
+                # Attempt the fallback operation.
                 async with asyncio.timeout(policy.timeout):
                     return await fallback()
 
             remaining -= 1
 
-            # Wait before attempting again
+            # Wait before attempting again.
             await asyncio.sleep(policy.retry_delay)
 
 class Coordinator:
     def __init__(self, policies: dict[str, CheckpointConfig]) -> None:
-        # Independent request configuration
+        # Independent request configuration.
         self._policies = policies.copy()
 
-        # Initialize request checkpoints
+        # Initialize request checkpoints.
         self.checkpoints = Checkpoints(set(policies))
 
-        # Track operations already initiated
+        # Track operations already initiated.
         self._started: set[str] = set()
 
-    async def execute(self, name: str, operation: Callable[[], Awaitable[object]], *, use_policy_timeout: bool = True, fallback: Callable[[], Awaitable[object]] | None = None) -> CompletionStatus:
-        # Retrieve subsystem execution policy
+    async def execute(self, name: str, operation: Callable[[], Awaitable[object]], *, use_policy_timeout: bool = True, fallback: Callable[[], Awaitable[object]] | None = None) -> CheckpointStatus:
+        # Retrieve the subsystem's execution policy.
         policy = require_key(self._policies, name, "checkpoint")
 
-        # Prevent duplicate execution
+        # Prevent duplicate execution.
         if name in self._started:
-            return "duplicate"
+            return CheckpointStatus.DUPLICATE
 
         self._started.add(name)
 
@@ -61,7 +62,7 @@ class Coordinator:
 
         except asyncio.CancelledError:
             self.checkpoints.cancel(name)
-            raise # asyncio.CancelledError
+            raise # Re-raise asyncio.CancelledError.
 
         except Exception as error:
             return self.checkpoints.fail(name, error)
@@ -69,9 +70,9 @@ class Coordinator:
         return self.checkpoints.complete(name, result)
 
     async def run(self, name: str, operation: Callable[[], Awaitable[object]], *, use_policy_timeout: bool = True, fallback: Callable[[], Awaitable[object]] | None = None) -> object:
-        # Execute the subsystem
+        # Execute the subsystem.
         await self.execute(name, operation, fallback=fallback, use_policy_timeout=use_policy_timeout)
 
-        # Retrieve its checkpoint result
+        # Retrieve its checkpoint result.
         result = await self.checkpoints.wait_for(name)
         return result[name]
