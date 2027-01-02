@@ -161,6 +161,8 @@ print(config.instance.model_path)
 
 Use `ai = Axon(config=config)` in the SDK example to apply these settings. The single `idle_timeout` override keeps both other streaming deadlines intact.
 
+Axon validates sampling settings before model loading. Use finite numbers for `temperature`, `top_p`, and `repetition_penalty`. Temperature must be positive unless `do_sample=False`, which also allows zero. Set `top_p` between 0 and 1 inclusive, `top_k` to a non-negative integer, and `repetition_penalty` to a positive number.
+
 See the [configuration resolver](axon/config.py) and the settings for [instance paths](axon/settings/instance.py), [models and sampling](axon/settings/models.py), and [runtime policies](axon/settings/runtime.py).
 
 ## Tools and custom backends
@@ -261,7 +263,7 @@ Retries default to zero. When enabled, the coordinator retries timeouts and conn
 
 Call `await ai.shutdown()` in a `finally` block. Shutdown rejects new work, waits for active requests and workers, then unloads models. Close a partially consumed stream with `aclosing` as shown above so shutdown can finish.
 
-Catch `AxonError` from `axon` for SDK validation and configuration failures. Handle `TimeoutError` separately. Backend exceptions, such as `FileNotFoundError` for a missing model directory, can also reach the caller.
+Catch `AxonError` from `axon` for configuration, model loading, generation, tools, streaming, and shutdown failures. For separate handling, catch `AxonTimeoutError` or `AxonConnectionError` before `AxonError`. When Axon translates an external exception, `error.__cause__` retains it for debugging. Task cancellation still propagates as `asyncio.CancelledError`.
 
 ## Troubleshooting
 
