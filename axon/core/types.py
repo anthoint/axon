@@ -1,15 +1,24 @@
-from typing import (Literal, TypedDict)
-from enum import (StrEnum, auto)
+from dataclasses import dataclass
+from typing import Literal, TypedDict
+from enum import StrEnum, auto
 
-# Supported conversation roles.
-Role = Literal["system", "user", "assistant"]
 
-# Shared message structure for local and API models.
+Role = Literal["system", "user", "assistant"]  # Accepted conversation roles.
+
+
+# Use the same message shape across providers.
 class Message(TypedDict):
-    role: Role
-    content: str
+    role: Role  # Who supplied this message.
+    content: str  # Text passed to the provider.
 
-# Shared generation states for local and API models.
+
+# Carry temporary instructions separately from the client's settings.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RequestContext:
+    instructions: str  # System instructions for this request only.
+
+
+# Describe generation progress independently of the backend.
 class GenerationStatus(StrEnum):
     PENDING = auto()
     IN_PROGRESS = auto()
@@ -22,9 +31,10 @@ class GenerationStatus(StrEnum):
     CANCELLED = auto()
     TIMED_OUT = auto()
 
-# Results of checkpoint resolution.
+
+# Report what happened when a caller tried to resolve a checkpoint.
 class CheckpointStatus(StrEnum):
     ACCEPTED = auto()
-    DUPLICATE = auto()
+    DUPLICATE = auto()  # Another call already claimed this checkpoint.
     CANCELLED = auto()
     FAILED = auto()

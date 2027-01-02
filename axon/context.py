@@ -1,53 +1,39 @@
-from transformers import PreTrainedTokenizerBase
+from collections.abc import Callable
 
-from .config import Config
-from .core.errors import InvalidMessageError
+from .core.errors import ConfigurationError, ValidationError
 from .core.types import Message
-from .models.tokenizer import format_chat
 
-def prompt_budget(config: Config, name: str) -> int:
-    # Retrieve the model configuration.
-    settings = config.models.get(name)
 
-    if settings is None:
-        raise KeyError(f"Unknown model: {name}.")
+# Keep the newest complete turns that fit alongside the current request.
+def trim_history(
+    messages: list[Message],
+    count_tokens: Callable[[list[Message]], int],
+    *,
+    context_length: int,
+    max_new_tokens: int
+) -> list[Message]:
+    if not 0 < max_new_tokens < context_length:
+        raise ConfigurationError("max_new_tokens must be positive and below context_length.")
 
-    # Reserve space for generated tokens.
-    reserved = config.generation.max_new_tokens
-
-    if not 0 < reserved < settings.context_length:
-        raise ValueError("max_new_tokens must be positive and smaller than context_length.")
-
-    return settings.context_length - reserved
-
-def count_tokens(tokenizer: PreTrainedTokenizerBase, text: str) -> int:
-    # Count tokens without constructing PyTorch tensors.
-    return len(tokenizer.encode(text))
-
-def trim_history(tokenizer: PreTrainedTokenizerBase, messages: list[Message], budget: int) -> str:
-    # Ensure the latest message belongs to the user.
     if not messages or messages[-1]["role"] != "user":
-        raise InvalidMessageError("Expected a final user message.")
+        raise ValidationError("Expected a final user message.")
 
-    # Preserve the initial system message.
-    system = messages[:1] if messages[0]["role"] == "system" else []
+    budget = context_length - max_new_tokens  # Tokens available for the prompt.
+    starts = [index for index, message in enumerate(messages) if message["role"] == "user"]  # Turn boundaries.
+    system = [item for item in messages[:starts[0]] if item["role"] == "system"]  # Keep leading instructions.
 
-    best = None
+    left, right = 0, len(starts)  # Search over turns instead of individual messages.
 
-    # Expand the context backward through complete turns.
-    for i in range(len(messages) - 1, len(system) - 1, -1):
-        if messages[i]["role"] != "user":
-            continue
+    # Binary search for the earliest turn that still fits.
+    while left < right:
+        mid = (left + right) // 2
+        if count_tokens(system + messages[starts[mid]:]) <= budget:
+            right = mid
+        else:
+            left = mid + 1
 
-        prompt = format_chat(tokenizer, system + messages[i:])
+    # Fail if the required instructions and current message alone are too long.
+    if left == len(starts):
+        raise ValidationError("The current request exceeds the prompt budget.")
 
-        if count_tokens(tokenizer, prompt) > budget:
-            break
-
-        best = prompt
-
-    # Reject requests that cannot fit independently.
-    if best is None:
-        raise InvalidMessageError("The current request exceeds the prompt budget.")
-
-    return best
+    return system + messages[starts[left]:]

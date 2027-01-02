@@ -1,266 +1,293 @@
 # Axon
 
-**A modular, personality-independent AI orchestration framework.**
+**A Python SDK for running local language models and coordinating their work.**
 
-Axon is a reusable foundation for building AI-powered applications, specialized assistants, and autonomous systems. It provides the underlying infrastructure for model execution, conversation management, and asynchronous coordination while allowing developers to define their own behaviors, capabilities, and personalities.
+Load a model once, share it across independent conversations, and choose between a complete reply and a stream of text. Axon manages model loading, context limits, retries, cancellation, and shutdown.
 
-The goal is to make building a new AI system as simple as importing Axon, configuring its environment, and extending its capabilities.
+## Why Axon?
 
-> **Status:** Early development — v0.1.0  
-> The architecture and public API are subject to change.
+In biology, an **axon** is the part of a neuron that carries electrical signals away from the cell body toward other cells.
 
-## Philosophy
+**You, the developer, are the neuron. Axon is the connector.** You decide what your application does, which models it uses, and which tools each model can call. Axon carries requests and results between those components.
 
-Axon is designed around five core principles.
+[Quick start](#quick-start) · [Python SDK](#python-sdk) · [Configuration](#configuration) · [Tools and custom backends](#tools-and-custom-backends) · [Request lifecycle](#request-lifecycle) · [Troubleshooting](#troubleshooting)
 
-- **Modularity** — Individual subsystems can be extended or replaced independently.
-- **Reusability** — A single runtime can support multiple specialized applications.
-- **Configurability** — Runtime behavior is controlled through centralized configuration.
-- **Independence** — Personalities, specialized knowledge, and application-specific behavior remain separate from the core framework.
-- **Efficiency** — Resources are shared, cached, and managed throughout their lifecycle.
+> **Axon 0.2.0 · V2 architecture** — The public interface is still evolving. The built-in backend runs local text models with PyTorch and Transformers. Hosted API adapters, persistent memory, and speech generation are planned.
 
-## Features
+## Quick start
 
-- Local open-weight model inference
-- Asynchronous model loading and execution
-- Concurrent loading of multiple models
-- Automatic CPU and CUDA device selection
-- Model caching and resource management
-- Tokenization and context management
-- Independent conversation sessions
-- Streaming and non-streaming responses
-- Configurable generation parameters
-- Checkpoint-based task coordination
-- Timeouts, retries, and cancellation
-- Centralized configuration and validation
-- Graceful runtime shutdown
-- Importable Python SDK
+Use Python 3.12 or newer and a compatible local chat model. Axon selects CUDA when PyTorch reports it available and otherwise uses the CPU. If you want to try Axon without model weights, install the SDK and jump to the [glossary example](#tools-and-custom-backends).
 
-## Architecture
+### 1. Install the SDK
 
-```mermaid
-flowchart TD
-    A[Application] --> B[Axon Runtime]
-    C[Configuration] --> B
-
-    B --> D[Coordinator]
-    B --> E[Model Manager]
-    B --> F[Conversation]
-
-    D --> G[Checkpoints]
-    G --> H[Timeouts and Retries]
-
-    E --> I[Device Resolution]
-    E --> J[Model Loader]
-    E --> K[Tokenizer]
-
-    F --> L[Context Management]
-
-    J --> M[Inference]
-    K --> M
-    L --> M
-
-    M --> N[Response]
-    M --> O[Streaming]
-```
-
-## Requirements
-
-- Python 3.12+
-- PyTorch
-- Hugging Face Transformers
-- A compatible local language model
-- CUDA-capable GPU (optional)
-
-## Installation
-
-Clone the repository.
-
-```bash
+```sh
 git clone https://github.com/anthoint/axon.git
 cd axon
-```
-
-Create a virtual environment.
-
-```bash
 python -m venv .venv
 ```
 
-Activate the environment.
-
-**Windows (PowerShell)**
+Run the remaining commands from the repository root. Activate the environment in **Windows PowerShell**.
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 ```
 
-**Linux / macOS**
+On **macOS or Linux**, use the following command.
 
-```bash
+```sh
 source .venv/bin/activate
 ```
 
-Install Axon and its dependencies.
+Install the package and its dependencies in editable mode. The distribution name is `anthoint-axon` and the Python import is `axon`.
 
-```bash
+```sh
 python -m pip install -e .
 ```
 
-## Model Setup
+### 2. Put a chat model on disk
 
-Axon loads model weights locally. Model weights are excluded from the repository.
+The terminal looks in `instances/default/weights/conversation/`. If you already have a compatible model there, skip the download.
 
-The default configuration expects a model in the following directory.
+The following example downloads [Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) using the Hugging Face CLI.
 
-```text
-instances/
-└── default/
-    └── weights/
-        └── conversation/
-            ├── config.json
-            ├── model.safetensors
-            ├── tokenizer.json
-            └── tokenizer_config.json
-```
-
-For example, download Qwen2.5-1.5B-Instruct using the Hugging Face CLI.
-
-```bash
+```sh
 hf download Qwen/Qwen2.5-1.5B-Instruct --local-dir instances/default/weights/conversation
 ```
 
-Other compatible causal language models can be configured through `axon/config.py`.
+Keep the weights, model configuration, tokenizer, and chat template together. The local backend reads these files from disk and can run offline after setup. Git ignores `instances/`.
 
-Each model remains subject to its respective license.
+### 3. Start a conversation
 
-## Quick Start
-
-Run the interactive terminal.
-
-```bash
-python -m axon.main
+```sh
+python main.py
 ```
 
-### Terminal Commands
+At the `You:` prompt, enter a message. Try a follow-up to see how the session carries context between turns. Use `/clear` to reset the conversation. Both `/exit` and `/quit` shut down the client.
 
-| Command | Description |
-|---------|-------------|
-| `/clear` | Clear conversation history |
-| `/exit` | Shut down the runtime |
-| `/quit` | Exit the application |
+| Command | Effect |
+| --- | --- |
+| `python main.py --help` | Show available options without loading weights. |
+| `python main.py --no-stream` | Wait for the complete reply before printing it. |
+| `python main.py --max-new-tokens 128` | Limit each reply to 128 new tokens. |
+| `python main.py --model other-chat` | Load `instances/default/weights/other-chat/`. An absolute directory path also works. |
 
 ## Python SDK
 
-Axon can be imported directly into another Python application.
+[`main.py`](main.py) is a terminal application built with the public SDK. The following example uses the same backend in a script. Save it as `example.py` in the repository root and run `python example.py`.
 
 ```python
 import asyncio
-from axon import Axon, Conversation, default_config
+from contextlib import aclosing
+
+from axon import Axon, Conversation
+from axon.models.local import PyTorchBackend
 
 
 async def main() -> None:
-    client = Axon.from_config(default_config)
-    session = Conversation()
-    session.add_message("system", "Explain Python in one sentence per answer.")
+    ai = Axon(config={
+        "models": {"chat": {"source": "conversation"}},
+        "generation": {"max_new_tokens": 96},
+    })
+    ai.register_backend("pytorch", PyTorchBackend(ai.config.instance.model_path))
+    session = Conversation()  # Reuse this object for follow-up questions.
 
     try:
-        await client.start()
-
-        reply = await client.chat("conversation", session, "What is an event loop?")
+        await ai.create()
+        context = ai.inject(instructions="Answer in one sentence.")
+        reply = await ai.execute("What is a coroutine?", context=context, session=session)
         print(reply)
 
-        async for chunk in client.stream_chat("conversation", session, "Give me an example."):
-            print(chunk, end="", flush=True)
+        # Close the stream even if the consumer stops reading early.
+        async with aclosing(ai.stream("Give me a Python example.", session=session)) as chunks:
+            async for chunk in chunks:
+                print(chunk, end="", flush=True)
         print()
-
     finally:
-        await client.shutdown()
+        await ai.shutdown()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
-### Public Interface
+### Create, Inject, Execute, Give
 
-| Method | Purpose |
-|--------|---------|
-| `Axon.from_config()` | Create a runtime from configuration |
-| `start()` | Initialize startup resources |
-| `generate()` | Generate text from a raw prompt |
-| `stream_generate()` | Stream raw text generation |
-| `chat()` | Generate a conversation-aware response |
-| `stream_chat()` | Stream a conversation-aware response |
-| `shutdown()` | Release runtime resources |
+The four operations form Axon's CIEG interface. For a basic chat, register a backend, call `create()`, and use `execute()` or `stream()`. Add instructions and tool grants when the application needs them.
+
+| Operation | What it does |
+| --- | --- |
+| `await ai.create()` | Load enabled models marked for startup. A model with `load_on_startup=False` loads on first use. |
+| `ai.inject(instructions=...)` | Build a temporary request context. Pass it as `context=` on the turns where it should apply. |
+| `await ai.execute(text, ...)` | Return one complete reply. Use `ai.stream(text, ...)` as an async iterator for incremental output. |
+| `ai.give(name, model=...)` | Allow one model to use a previously registered capability. The provider must support tool calls. |
+
+### Conversation lifetime
+
+- Omit `session=` for an independent request. Reuse a `Conversation` for follow-ups, or create separate sessions for different users.
+- Axon serializes turns within one session. It saves the user message and reply together after a successful turn. Cancelling or closing a stream early leaves partial text out of history.
+- `session.get_messages()` returns a copy. `session.clear()` resets history and prevents an older in-flight turn from writing its reply back into the cleared session.
+- `ai.inject()` leaves saved history unchanged. For an instruction that should persist in a session, use `session.add_message("system", "...")` before the first turn.
 
 ## Configuration
 
-`axon/config.py` acts as the central control point for Axon.
+Pass a partial settings dictionary or a resolved `Config` to `Axon(config=...)`. Omitted settings keep their defaults. Define at least one enabled model for chat and register its backend on the client.
 
-| Configuration | Responsibility |
-|---------------|----------------|
-| `InstanceConfig` | Instance identity and directories |
-| `ModelConfig` | Model source, backend, device, and precision |
-| `GenerationConfig` | Sampling and generation behavior |
-| `RuntimeConfig` | Concurrency, streaming, and request settings |
-| `LoggingConfig` | Logging preferences |
-| `CheckpointConfig` | Timeouts, retries, and checkpoint policies |
-| `Config` | Unified runtime configuration |
+Three names serve different purposes in the example above.
 
-Configuration objects use frozen dataclasses to provide predictable runtime settings.
+| Name | Meaning |
+| --- | --- |
+| `chat` | Application alias. Pass `model="chat"` to select it when multiple models are enabled. |
+| `conversation` | Model source. The local backend resolves relative names under `ai.config.instance.model_path`. |
+| `pytorch` | Backend registration name. Axon selects this by default for local models. |
 
-Applications can create customized configurations without modifying the defaults.
+Use `resolve_config()` when your application needs an explicit storage root. By default the SDK uses the current working directory. The terminal uses the directory containing `main.py`.
 
 ```python
-from dataclasses import replace
-from axon import Axon, default_config
+from pathlib import Path
 
-settings = replace(
-    default_config,
-    generation=replace(
-        default_config.generation,
-        temperature=0.4,
-        max_new_tokens=256,
-        top_p=0.9,
-    ),
-)
+from axon import ConfigSettings, resolve_config
 
-client = Axon.from_config(settings)
+
+settings: ConfigSettings = {
+    "models": {"chat": {"source": "conversation", "context_length": 8192}},
+    "generation": {"temperature": 0.4, "max_new_tokens": 256},
+    "runtime": {"text_stream": {"idle_timeout": 10.0}},
+    "checkpoints": {"model": {"retries": 1, "retry_delay": 0.5}},
+}
+
+config = resolve_config(settings, base_dir=Path.cwd())
+print(config.instance.model_path)
 ```
 
-## Asynchronous Coordination
+Use `ai = Axon(config=config)` in the SDK example to apply these settings. The single `idle_timeout` override keeps both other streaming deadlines intact.
 
-Axon uses a checkpoint-based coordination system to manage dependencies between asynchronous operations.
+See the [configuration resolver](axon/config.py) and the settings for [instance paths](axon/settings/instance.py), [models and sampling](axon/settings/models.py), and [runtime policies](axon/settings/runtime.py).
 
-Each request maintains its own checkpoint state. Subsystems can complete independently while dependent operations wait for their required results.
+## Tools and custom backends
+
+An application registers a Python function with `register_capability()`. Registration alone gives no model permission to use it. A separate `give()` call grants access by model alias.
+
+During `execute()`, a provider that implements `generate_with_tools()` receives the granted names and a request-scoped `invoke` callback. The callback checks the model's permissions before running the handler.
+
+**Tool support** — The built-in PyTorch backend generates and streams text but does not call tools. Tool callbacks are available through `execute()` with a custom provider that implements `generate_with_tools()`.
+
+<details>
+<summary>Run a tool example without downloading model weights</summary>
+
+This example uses a small Python backend that looks up a definition. The same request produces a different result after the application grants permission. No language model or external service is involved.
+
+```python
+import asyncio
+
+from axon import Axon
+
+
+def define(term: str) -> str:
+    glossary = {"SDK": "Software development kit"}
+    return glossary.get(term.upper(), "Unknown term")
+
+
+class GlossaryBackend:
+    async def load(self, settings):
+        return self  # This example uses the backend itself as the loaded resource.
+
+    async def unload(self, model):
+        pass
+
+    async def generate(self, messages, settings):
+        return "No glossary access"
+
+    async def generate_with_tools(self, messages, settings, *, tools, invoke):
+        if "define" in tools:
+            return await invoke("define", {"term": messages[-1]["content"]})
+        return await self.generate(messages, settings)
+
+
+async def main() -> None:
+    ai = Axon(config={"models": {"reader": {"backend": "glossary"}}})
+    ai.register_backend("glossary", GlossaryBackend())
+    ai.register_capability("define", define)
+
+    try:
+        await ai.create()
+        print(await ai.execute("SDK"))  # Prints 'No glossary access'.
+        ai.give("define", model="reader")
+        print(await ai.execute("SDK"))  # Prints 'Software development kit'.
+    finally:
+        await ai.shutdown()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+</details>
+
+For an integration, implement `load(settings)` and `unload(model)` as async methods. The loaded resource provides async `generate()` for complete replies and an async generator `stream()` for streaming. A synchronous `count_tokens(messages)` method lets Axon trim prompts to the model's context budget. See the [backend protocols](axon/models/base.py) and [local implementation](axon/models/local/backend.py).
+
+## Request lifecycle
 
 ```mermaid
-flowchart LR
-    A[Request] --> B[Model]
-    B --> C[Context]
-    C --> D[Generation]
-    D --> E[Response]
-
-    F[Checkpoint Coordinator] -.-> B
-    F -.-> C
-    F -.-> D
+flowchart TD
+    A["execute or stream"] --> B["Select a model and open a turn"]
+    B --> C["Model checkpoint · reuse or load the model"]
+    C --> D["Context checkpoint · prepare the prompt"]
+    D --> E{"Generation"}
+    E -->|execute| F["Validate the complete reply"]
+    E -->|stream| G["Yield chunks until the stream finishes"]
+    F --> H["Commit the turn if a session was supplied"]
+    G --> H
 ```
 
-Checkpoint policies allow developers to configure timeouts, retries, and retry delays for individual processing stages.
+Each request gets its own [coordinator](axon/core/coordinator.py) and [checkpoints](axon/core/checkpoints.py). The [model manager](axon/models/manager.py) shares an in-flight load between callers requesting the same model. By default it can load up to four different models concurrently.
 
-## Vision
+For the local backend, Axon reserves `max_new_tokens` for the reply and fits the newest complete turns into the remaining context window. It preserves leading system instructions and the latest user message. Trimming affects only the prompt sent to the model. If the required text alone exceeds the budget, Axon raises a validation error.
 
-Axon aims to provide a common foundation for systems ranging from lightweight conversational assistants to complex, multi-model AI applications.
+### Deadlines and retries
 
-Developers should be able to build specialized intelligence by supplying their own models, tools, memory, instructions, and integrations while retaining the same underlying architecture.
+| Scope | Default | What the timer covers |
+| --- | --- | --- |
+| `model` checkpoint | 45 s | One attempt to obtain a model for a turn. |
+| `context` checkpoint | 5 s | One attempt to check and trim the prompt. |
+| `generation` checkpoint | 60 s | One non-streaming generation attempt. |
+| `runtime.request_timeout` | 60 s | Loading, context preparation, and generation together in `execute()`. |
+| `first_chunk_timeout` | 60 s | Waiting for the first nonempty text chunk. |
+| `idle_timeout` | 5 s | Waiting for the next nonempty chunk. |
+| `checkpoint_wait_timeout` | 60 s | Running the optional async `on_chunk` callback after a chunk is consumed. |
 
-One framework. Multiple applications. Independent behavior.
+The last three settings live under `runtime.text_stream`. Streaming uses these deadlines independently. Time spent processing a chunk or waiting for its callback does not consume the next chunk's idle timeout.
+
+Retries default to zero. When enabled, the coordinator retries timeouts and connection failures. A stream can retry before its first visible chunk. After output begins, errors propagate to the caller. For `execute()`, granting tools disables generation retries to avoid repeating external actions.
+
+Call `await ai.shutdown()` in a `finally` block. Shutdown rejects new work, waits for active requests and workers, then unloads models. Close a partially consumed stream with `aclosing` as shown above so shutdown can finish.
+
+Catch `AxonError` from `axon` for SDK validation and configuration failures. Handle `TimeoutError` separately. Backend exceptions, such as `FileNotFoundError` for a missing model directory, can also reach the caller.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Python cannot find `main.py` | Run `python main.py` from the folder containing `pyproject.toml`. |
+| Model directory not found | Check `ai.config.instance.model_path` and the configured `source`. Pass an absolute path to `--model` to test a different location. |
+| Backend is not registered | Register the backend before `create()`. Its name must match the model's `backend` setting. |
+| Axon asks you to specify a model | Enable one model or pass its alias explicitly, as `await ai.execute("Hello", model="chat")`. |
+| A stream stops between chunks | Check `runtime.text_stream.idle_timeout`. Slow inference can exceed the default five seconds. |
+
+<details>
+<summary>Moving an application from V1</summary>
+
+| Previous call | V2 equivalent |
+| --- | --- |
+| `python -m axon.main` | `python main.py` from the repository root |
+| `Axon.from_config(default_config)` | `Axon(config=...)` followed by `register_backend()` |
+| `await client.start()` | `await ai.create()` |
+| `await client.chat(name, session, text)` | `await ai.execute(text, model=name, session=session)` |
+| `client.stream_chat(name, session, text)` | `ai.stream(text, model=name, session=session)` |
+
+</details>
 
 ## License
 
-Axon is licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
-Third-party dependencies and model weights retain their own licenses.
-
----
+Axon is distributed under the [Apache License 2.0](LICENSE). Model weights and third-party dependencies retain their own licenses.
 
 Developed by [Anthoint](https://github.com/anthoint).

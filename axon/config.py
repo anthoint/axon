@@ -1,143 +1,181 @@
+from dataclasses import MISSING, dataclass, field, fields, replace
+from typing import Any, TypedDict
 from pathlib import Path
-from typing import TypedDict
-from dataclasses import (dataclass, field)
 
-
-@dataclass(frozen=True, slots=True)
-class InstanceConfig:
-    instance_id: str # Unique instance identifier 
-    name: str # Display name
-    directory: Path # Root instance directory
-
-    _model_path: Path | None = None
-    _memory_path: Path | None = None
-    _log_path: Path | None = None
-    _voice_path: Path | None = None
-
-    @property
-    def model_path(self) -> Path:
-        return self._model_path or self.directory / "weights"
-
-    @property
-    def memory_path(self) -> Path:
-        return self._memory_path or self.directory / "memory"
-
-    @property
-    def log_path(self) -> Path:
-        return self._log_path or self.directory / "logs"
-
-    @property
-    def voice_path(self) -> Path:
-        return self._voice_path or self.directory / "voice"
-
-# Model configuration
-@dataclass(frozen=True, slots=True)
-class ModelConfig:
-    backend: str = "pytorch" # Framework used for model'
-    source: str = "" # Local path or remote model identifier
-    device: str = "auto" # Compute device (auto, cpu, inference)
-    dtype: str = "auto" # Numerical precision (float32, float16, bfloat16)
-    context_length: int = 8192 # Maximum tokens in the context window
-    load_on_startup: bool = True # Initialize during startup
-    enabled: bool = True # Enable or disable model
-
-# Generation configuration
-@dataclass(frozen=True, slots=True)
-class GenerationConfig:
-    temperature: float = 0.7 # Controls randomness during generation
-    top_p: float = 0.9 # Samples from tokens covering this cumulative probability
-    top_k: int = 40 # Limits sampling to the K most probable tokens 
-    max_new_tokens: int = 512 # Maximum number of tokens generated per response
-    repetition_penalty: float = 1.0 # Discourages repeated tokens when above 1.0
-    do_sample: bool = True # Enables randomized token sampling
-
-# Independent timeout settings for each streaming modality.
-@dataclass(frozen=True, slots=True)
-class StreamTimeoutConfig:
-    first_chunk_timeout: float = 60.0 # Maximum wait for inital input
-    idle_timeout: float = 5.0 # Maximum wait between chunks
-    checkpoint_wait_timeout: float = 60.0 # Maximum checkpoint wait
-
-# Runtime configuration
-@dataclass(frozen=True, slots=True)
-class RuntimeConfig:
-    max_workers: int = 4 # Maximum concurrent background workers
-    request_timeout: float = 60.0 # Maximum request duration in seconds
-    enable_streaming: bool = True # Streams output as tokens are generated
-    enable_interruption: bool = True # Allows new input to interrupt generation
-
-    # Independent streaming configurations.
-    text_stream: StreamTimeoutConfig = field(default_factory=StreamTimeoutConfig)
-    audio_stream: StreamTimeoutConfig = field(default_factory=StreamTimeoutConfig)
-
-# Logging configuration
-@dataclass(frozen=True, slots=True)
-class LoggingConfig:
-    enabled: bool = True # Enables runtime logging
-    level: str = "INFO" # Minimum severity level to record
-    console: bool = True # Displays logs in the terminal
-    file: bool = False # Saves logs to disk
-    max_size_mb: int = 10 # Maximum size of each log file
-    backup_count: int = 5 # Number of rotated log files retained
-
-# Checkpoint configuration
-@dataclass(frozen=True, slots=True)
-class CheckpointConfig:
-    timeout: float = 10.0 # Maximum duration per attempt in seconds
-    retries: int = 0 # Additional attempts after failure
-    retry_delay: float = 1.0 # Delay between attempts in seconds
-    allow_fallback: bool = False # Permit an alternative result
-
-# Master configuration
-@dataclass(frozen=True, slots=True)
-class Config: 
-    instance: InstanceConfig
-    models: dict[str, ModelConfig] = field(default_factory=dict)
-    generation: GenerationConfig = field(default_factory=GenerationConfig)
-    runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
-    logging: LoggingConfig = field(default_factory=LoggingConfig)
-    checkpoints: dict[str, CheckpointConfig] = field(default_factory=dict)
-
-    # Populate missing checkpoint policies while preserving custom settings
-    def __post_init__(self) -> None:
-        defaults = {
-            "model": CheckpointConfig(timeout=45.0),
-            "context": CheckpointConfig(timeout=5.0),
-            "generation": CheckpointConfig(timeout=60.0),
-        }
-
-        object.__setattr__(self, "checkpoints", defaults | self.checkpoints)
-
-# Optional generation overrides
-class GenerationSettings(TypedDict, total=False):
-    temperature: float
-    top_p: float
-    top_k: int
-    max_new_tokens: int
-    repetition_penalty: float
-    do_sample: bool
-
-# Structured debug events
-class DebugEvent(TypedDict):
-    timestamp: float # Unix timestamp
-    instance_id: str # Originating AI instance
-    subsystem: str # Component producing the event
-    level: str # Logging severity
-    message: str # Human-readable description
-    metadata: dict # Additional diagnostic information
-
-config = Config(
-    instance=InstanceConfig(
-        instance_id="default",
-        name="default",
-        directory=Path(__file__).resolve().parents[1] / "instances" / "default",
-    ),
-    models={
-        "conversation": ModelConfig(
-            backend="pytorch",
-            source="conversation",
-            device="auto",
-            dtype="auto",
-        ),
-    },
+from .settings.instance import InstanceConfig, InstanceSettings
+from .settings.models import (
+    GenerationConfig,
+    GenerationSettings,
+    ModelConfig,
+    ModelSettings,
+    ProviderConfig,
+    ProviderSettings,
+    APIConfig,
 )
+from .settings.runtime import (
+    CheckpointConfig,
+    CheckpointSettings,
+    LoggingConfig,
+    LoggingSettings,
+    RuntimeConfig,
+    RuntimeSettings,
+    StreamTimeoutConfig,
+)
+from .core.validation import validate_config_text, validate_model_api
+from .core.errors import ConfigurationError, MissingConfigurationError
+
+
+_DEFAULT_CHECKPOINTS = {  # Per-attempt limits in seconds.
+    "model": CheckpointConfig(timeout=45.0),  # Load the requested model.
+    "context": CheckpointConfig(timeout=5.0),  # Prepare a prompt within the token budget.
+    "generation": CheckpointConfig(timeout=60.0),  # Generate a reply.
+}
+
+
+# Collect the resolved settings for one Axon client.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Config:
+    instance: InstanceConfig  # Instance identity and storage paths.
+    models: dict[str, ModelConfig] = field(default_factory=dict)  # Models keyed by alias.
+    generation: GenerationConfig = field(default_factory=GenerationConfig)  # Sampling and reply limits.
+    runtime: RuntimeConfig = field(default_factory=RuntimeConfig)  # Concurrency and timeout policies.
+    logging: LoggingConfig = field(default_factory=LoggingConfig)  # Output preferences.
+    checkpoints: dict[str, CheckpointConfig] = field(default_factory=dict)  # Policies by step name.
+    providers: dict[str, ProviderConfig] = field(default_factory=dict)  # Adapters by name.
+
+    # Copy caller-owned mappings and fill in missing checkpoint policies.
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "models", self.models.copy())
+        object.__setattr__(self, "providers", self.providers.copy())
+        object.__setattr__(self, "checkpoints", _DEFAULT_CHECKPOINTS | self.checkpoints)
+
+
+# Accept partial configuration dictionaries from the application.
+class ConfigSettings(TypedDict, total=False):
+    instance: InstanceSettings
+    models: dict[str, ModelSettings]
+    generation: GenerationSettings
+    runtime: RuntimeSettings
+    logging: LoggingSettings
+    checkpoints: dict[str, CheckpointSettings]
+    providers: dict[str, ProviderSettings]
+
+
+# Turn nested timeout overrides into separate text and audio policies.
+def _resolve_runtime(settings: RuntimeSettings) -> RuntimeConfig:
+    values: dict[str, Any] = dict(settings)  # Leave the caller's dictionary untouched.
+
+    for key in ("text_stream", "audio_stream"):
+        if key in values:
+            values[key] = StreamTimeoutConfig(**values[key])
+
+    return RuntimeConfig(**values)
+
+
+# Resolve each storage path relative to the instance directory.
+def _resolve_instance(settings: InstanceSettings, *, base_dir: Path) -> InstanceConfig:
+    values: dict[str, Any] = dict(settings)
+    directory = base_dir / values.pop("directory", "instances/default")  # Root for relative paths.
+
+    # Match public path keys to the private overrides used by InstanceConfig.
+    for key in ("model_path", "memory_path", "log_path", "voice_path"):
+        if key in values:
+            values[f"_{key}"] = directory / values.pop(key)
+
+    return InstanceConfig(directory=directory, **values)
+
+
+# Choose a backend and validate it against the supplied API settings.
+def _resolve_model(
+    settings: ModelSettings,
+    *,
+    local_backend: str = "pytorch",
+    api_backend: str = "api"
+) -> ModelConfig:
+    values: dict[str, Any] = dict(settings)
+    api = values.get("api")  # Optional provider connection details.
+    default = api_backend if api is not None else local_backend
+    backend = values.setdefault("backend", default)  # An explicit selection takes priority.
+
+    validate_model_api(backend, api, local_backend=local_backend, api_backend=api_backend)
+
+    # Convert API settings only after checking the provider and backend.
+    if api is not None:
+        values["api"] = APIConfig(**api)
+
+    return ModelConfig(**values)
+
+
+# Preserve built-in checkpoint limits when only some fields change.
+def _resolve_checkpoint(name: str, settings: CheckpointSettings) -> CheckpointConfig:
+    default = _DEFAULT_CHECKPOINTS.get(name)
+
+    # Custom checkpoints start with the generic policy defaults.
+    if default is None:
+        return CheckpointConfig(**settings)
+
+    return replace(default, **settings)
+
+
+# Check provider registration fields before building the adapter settings.
+def _resolve_provider(name: str, settings: ProviderSettings) -> ProviderConfig:
+    validate_config_text(name, "Provider name")
+
+    if not isinstance(settings, dict):
+        raise ConfigurationError(f"Provider '{name}' needs a settings dictionary.")
+
+    # Derive required fields from the dataclass so new fields follow the same rules.
+    for item in fields(ProviderConfig):
+        required = item.default is MISSING and item.default_factory is MISSING
+
+        if required and item.name not in settings:
+            raise MissingConfigurationError(f"Provider '{name}' is missing '{item.name}'.")
+
+    # Report unknown keys with the provider name that supplied them.
+    for key in settings:
+        if key not in ProviderSettings.__annotations__:
+            raise ConfigurationError(f"Unknown setting '{key}' for provider '{name}'.")
+
+    return ProviderConfig(**settings)
+
+
+# Resolve partial settings once or reuse an existing configuration.
+def resolve_config(settings: ConfigSettings | Config | None = None, *, base_dir: Path | None = None) -> Config:
+    if isinstance(settings, Config):
+        return settings
+
+    if settings is None:
+        settings = {}
+
+    if not isinstance(settings, dict):
+        raise ConfigurationError("Expected a Config or settings dictionary.")
+
+    # Validate section names and shapes before resolving nested fields.
+    for name, section in settings.items():
+        if name not in ConfigSettings.__annotations__:
+            raise ConfigurationError(f"Unknown configuration section: {name}.")
+
+        if not isinstance(section, dict):
+            raise ConfigurationError(f"Section '{name}' must be a dictionary.")
+
+    return Config(
+        instance=_resolve_instance(
+            settings.get("instance", {}),
+            base_dir=base_dir or Path.cwd(),  # Use the working directory when no root is supplied.
+        ),
+        models={
+            name: _resolve_model(options)
+            for name, options in settings.get("models", {}).items()
+        },
+        generation=GenerationConfig(**settings.get("generation", {})),
+        runtime=_resolve_runtime(settings.get("runtime", {})),
+        logging=LoggingConfig(**settings.get("logging", {})),
+        checkpoints={
+            name: _resolve_checkpoint(name, options)
+            for name, options in settings.get("checkpoints", {}).items()
+        },
+        providers={
+            name: _resolve_provider(name, options)
+            for name, options in settings.get("providers", {}).items()
+        },
+    )

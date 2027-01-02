@@ -1,58 +1,56 @@
 import asyncio
-
-from contextlib import asynccontextmanager
-
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import get_args
 
-from .core.errors import AxonError
-from .core.types import (Message, Role)
-from .core.validation import (validate_message, validate_chat_message, validate_reply)
+from .core.errors import AxonError, ValidationError
+from .core.types import Message, Role
+from .core.validation import require_text
 
+
+# Keep message history and turn ordering local to one conversation.
 class Conversation:
+    # Start an empty session with its own lock.
     def __init__(self) -> None:
-        self._messages: list[Message] = []
-        self._turn_lock = asyncio.Lock()
-        self._revision = 0
+        self._messages: list[Message] = []  # Saved messages in conversation order.
+        self._turn_lock = asyncio.Lock()  # Only one turn can use this session at a time.
+        self._revision = 0  # Changes whenever history is edited.
 
-    # Validate the role and content before updating conversation history.
+    # Validate an externally supplied message before adding it to the session.
     def add_message(self, role: Role, content: str) -> None:
+        if role not in get_args(Role):
+            raise ValidationError("Invalid conversation role.")
+        require_text(content, "Message must be a non-empty string.")
 
-        message: Message = {"role": role, "content": content}
-
-        validate_chat_message(message)
-
-        self._messages.append(message)
+        self._messages.append({"role": role, "content": content})
         self._revision += 1
 
+    # Copy each message so callers cannot edit the saved history.
     def get_messages(self) -> list[Message]:
-        # Return an independent copy of the conversation history.
         return [message.copy() for message in self._messages]
 
+    # Discard history and invalidate any reply still being generated.
     def clear(self) -> None:
-        # Remove all messages from the current session.
         self._messages.clear()
-
         self._revision += 1
 
+    # Hold the session lock until the turn finishes.
     @asynccontextmanager
     async def turn(self) -> AsyncIterator[int]:
-        # Allow one active turn per conversation.
         async with self._turn_lock:
             yield self._revision
 
+    # Save the user message and reply together.
     def commit_turn(self, revision: int, text: str, reply: str) -> None:
-        # Reject outdated conversation results.
-
+        # Reject a stale reply if another operation changed the history.
         if revision != self._revision:
             raise AxonError("Conversation changed during generation.")
 
-        validate_message(text)
-        validate_reply(reply)
+        require_text(text, "Message must be a non-empty string.")
+        require_text(reply, "Cannot save an empty reply.")
 
-        # Commit both messages together.
         self._messages.extend([
             {"role": "user", "content": text},
             {"role": "assistant", "content": reply}
         ])
-
         self._revision += 1

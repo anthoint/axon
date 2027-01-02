@@ -1,13 +1,15 @@
-from .config import Config, config as default_config
-from .conversation import Conversation
+from .config import Config, ConfigSettings, resolve_config
 from .core.errors import AxonError
-from .runtime import Axon
+from .client import Axon
+from .conversation import Conversation
 
-# Define the public package interface.
+
+# Expose the SDK entry points without importing a model backend.
 __all__ = [
     "Axon",
     "AxonError",
-    "Config",
     "Conversation",
-    "default_config",
+    "Config",
+    "ConfigSettings",
+    'resolve_config'
 ]

@@ -1,52 +1,50 @@
-from typing import get_args
+from .errors import (
+    AxonError,
+    ConfigurationError,
+    MissingConfigurationError,
+    ValidationError,
+)
 
-from .types import Message, Role
-from .errors import (InvalidMessageError, EmptyResponseError, InvalidModelError)
 
-# Retrieve supported roles once during module initialization.
-_VALID_ROLES = get_args(Role)
+# Reject empty or whitespace-only text while preserving the original string.
+def require_text(value: object, message: str, *, error_type: type[AxonError] = ValidationError) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise error_type(message)
+    return value
 
-def validate_message(text: str) -> None:
-    if not isinstance(text, str):
-        raise TypeError("Message must be a string.")
 
-    if not text.strip():
-        raise InvalidMessageError("Message cannot be empty.")
-
-# Validate a structured message before processing.
-def validate_chat_message(message: Message) -> None:
-    if not isinstance(message, dict):
-        raise InvalidMessageError("Expected a message dictionary.")
-
-    elif message.get("role") not in _VALID_ROLES:
-        raise InvalidMessageError("Missing or invalid message role.")
-
-    else: 
-        content = message.get("content")
-
-        if content is None:
-            raise InvalidMessageError("Missing message content.")
-
-        validate_message(content)
-
-def validate_reply(reply: str) -> None:
-    if not isinstance(reply, str):
-        raise TypeError("Model reply must be a string.")
-
-    if not reply.strip():
-        raise EmptyResponseError("Model returned an empty reply.")
-
-def require_model[T](resource: object, expected: type[T], name: str) -> T:
-    if not isinstance(resource, expected):
-        raise InvalidModelError(f"Model '{name}' must be a {expected.__name__}.")
-    
-    return resource
-
+# Look up a required value without rejecting valid values such as False or zero.
 def require_key[T](mapping: dict[str, T], name: str, category: str) -> T:
-    # Retrieve and validate a registered value.
     value = mapping.get(name)
 
     if value is None:
-        raise KeyError(f"Unknown {category}: {name}.")
-    
+        raise MissingConfigurationError(f"Unknown {category}: {name}.")
+
     return value
+
+
+# Report invalid setting text as a configuration error.
+def validate_config_text(value: object, name: str) -> None:
+    require_text(value, f"{name} must be a non-empty string.", error_type=ConfigurationError)
+
+
+# Require a real boolean so strings such as 'false' cannot enable a feature.
+def validate_config_bool(value: object, name: str) -> None:
+    if not isinstance(value, bool):
+        raise ConfigurationError(f"{name} must be a boolean.")
+
+
+# Check that the selected backend and its API settings agree.
+def validate_model_api(backend: str, api: object, *, local_backend: str, api_backend: str) -> None:
+    validate_config_text(backend, "Backend")
+
+    # Only the API backend requires this section.
+    if api is None:
+        if backend == api_backend:
+            raise MissingConfigurationError("Missing API settings.")
+    elif backend == local_backend:
+        raise ConfigurationError("Local backend received API settings.")
+    elif not isinstance(api, dict):
+        raise ConfigurationError("API settings must be a dictionary.")
+    elif "provider" not in api:
+        raise MissingConfigurationError("Missing API provider.")
