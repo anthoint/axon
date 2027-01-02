@@ -6,6 +6,22 @@ from collections.abc import Iterator
 from .errors import AxonError
 
 
+# Observe a detached result without cancelling it or preventing other callers from awaiting it.
+def observe_failure(future: asyncio.Future[Any]) -> None:
+    if not future.done():
+        future.add_done_callback(observe_failure)
+    elif not future.cancelled():
+        future.exception()
+
+
+# Leave cancellation and late error handling to the owner of the shared work.
+async def wait_for_result[T](future: asyncio.Future[T]) -> T:
+    if not future.done():
+        await asyncio.wait((future,))
+
+    return future.result()
+
+
 # Track client requests and workers through shutdown.
 class Lifecycle:
     # Start accepting work with no requests in flight.
@@ -35,7 +51,13 @@ class Lifecycle:
     # Keep a worker visible to shutdown even if its caller stops waiting.
     def track[T](self, task: asyncio.Task[T]) -> asyncio.Task[T]:
         self._active.add(task)
-        task.add_done_callback(self._active.discard)
+
+        # Observe failures even when the original caller already timed out.
+        def finished(done: asyncio.Task[T]) -> None:
+            self._active.discard(done)
+            observe_failure(done)
+
+        task.add_done_callback(finished)
         return task
 
     # Stop accepting requests and wait for all outstanding work.

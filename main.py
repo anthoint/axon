@@ -4,7 +4,7 @@ from contextlib import aclosing
 from pathlib import Path
 
 from axon import Axon, AxonError, ConfigSettings, Conversation, resolve_config
-from axon.models.local import PyTorchBackend
+from axon.core.errors import axon_errors
 
 
 # Run a local chat session using the terminal's configuration overrides.
@@ -27,6 +27,9 @@ async def main() -> None:
         settings["generation"] = {"max_new_tokens": args.max_new_tokens}
 
     config = resolve_config(settings, base_dir=Path(__file__).resolve().parent)  # Use the repo root for storage.
+
+    # Load the local dependencies after parsing arguments so --help stays lightweight.
+    from axon.models.local import PyTorchBackend
 
     ai = Axon(config=config)  # One client for the lifetime of the terminal.
     ai.register_backend("pytorch", PyTorchBackend(config.instance.model_path))
@@ -74,8 +77,6 @@ async def main() -> None:
                     print()
                 else:
                     print("Axon:", await ai.execute(text, session=session))
-            except TimeoutError:
-                print("\nRequest timed out.")
             except AxonError as error:
                 print(f"\n{error}")
     finally:
@@ -86,8 +87,9 @@ async def main() -> None:
 # Start the event loop only when the script runs directly.
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        with axon_errors("Terminal session"):
+            asyncio.run(main())
     except KeyboardInterrupt:
         print("\nStopped.")
-    except (AxonError, OSError) as error:
+    except AxonError as error:
         raise SystemExit(str(error)) from error

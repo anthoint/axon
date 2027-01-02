@@ -2,7 +2,8 @@ import asyncio
 from typing import Any
 
 from ..config import Config
-from ..core.errors import AxonError, ConfigurationError, MissingConfigurationError
+from ..core.errors import AxonError, ConfigurationError, MissingConfigurationError, axon_errors
+from ..core.lifecycle import wait_for_result
 from ..core.validation import validate_config_text
 from .base import ModelBackend
 
@@ -57,7 +58,7 @@ class ModelManager:
 
             task.add_done_callback(finished)
 
-        return await asyncio.shield(task)  # Keep the shared load alive.
+        return await wait_for_result(task)  # Keep the shared load alive.
 
     # Load a model once and cache the resource returned by its backend.
     async def _load(self, name: str) -> object:
@@ -82,7 +83,8 @@ class ModelManager:
 
             # Limit simultaneous backend loads across different models.
             async with self._semaphore:
-                model = await backend.load(settings)
+                with axon_errors(f"Loading model '{name}'"):
+                    model = await backend.load(settings)
 
             self._models[name] = model
 
@@ -135,7 +137,8 @@ class ModelManager:
             settings = self.config.models[name]
             backend = self._get_backend(settings.backend)
 
-            await backend.unload(model)
+            with axon_errors(f"Unloading model '{name}'"):
+                await backend.unload(model)
             self._models.pop(name, None)  # Drop the reference after cleanup succeeds.
 
     # Finish pending loads before releasing all cached models.

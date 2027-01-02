@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 
 from .checkpoints import Checkpoints
+from .errors import AxonConnectionError, AxonTimeoutError
 from .types import CheckpointStatus
 from .validation import require_key
 from ..config import CheckpointConfig
@@ -17,7 +18,7 @@ async def _run_with_retries[T](operation: Callable[[], Awaitable[T]], policy: Ch
             # Start a fresh deadline for every attempt.
             async with asyncio.timeout(timeout):
                 return await operation()
-        except (TimeoutError, ConnectionError):
+        except (TimeoutError, ConnectionError, AxonTimeoutError, AxonConnectionError):
             # Only use a fallback after the last attempt fails.
             if remaining <= 0:
                 if not policy.allow_fallback or fallback is None:

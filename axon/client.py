@@ -1,5 +1,5 @@
 import asyncio
-from inspect import isawaitable, iscoroutinefunction
+from inspect import CORO_CREATED, getcoroutinestate, isawaitable, iscoroutine, iscoroutinefunction
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import replace
@@ -10,8 +10,8 @@ from .context import trim_history
 from .conversation import Conversation
 from .core.coordinator import Coordinator
 from .core.capabilities import CapabilityRegistry
-from .core.errors import AxonError, ConfigurationError, MissingConfigurationError, ValidationError
-from .core.lifecycle import Lifecycle
+from .core.errors import AxonError, ConfigurationError, MissingConfigurationError, ValidationError, axon_errors
+from .core.lifecycle import Lifecycle, observe_failure, wait_for_result
 from .core.types import Message, RequestContext
 from .core.validation import require_text, validate_config_text
 from .models.base import ModelBackend
@@ -23,7 +23,8 @@ from .streaming import stream_text
 class Axon:
     # Resolve settings once and keep each client's state independent.
     def __init__(self, *, config: Config | ConfigSettings | None = None) -> None:
-        self._manager = ModelManager(resolve_config(config))  # Owns the resolved config and loaded models.
+        with axon_errors("Client configuration", error_type=ConfigurationError):
+            self._manager = ModelManager(resolve_config(config))  # Owns the resolved config and loaded models.
         self._lifecycle = Lifecycle()  # Tracks requests and background work.
         self._capabilities = CapabilityRegistry()  # Stores handlers and per-model grants.
 
@@ -70,6 +71,18 @@ class Axon:
         self._lifecycle.ensure_open()
         self._capabilities.grant(name, model=self._select_model(model))
 
+    # Close unstarted coroutines and observe already scheduled work after the caller leaves.
+    @staticmethod
+    def _discard_tool_result(task: asyncio.Task[object]) -> None:
+        if task.cancelled() or task.exception() is not None:
+            return
+
+        result = task.result()
+        if isinstance(result, asyncio.Future):  # Includes asyncio.Task.
+            observe_failure(result)
+        elif iscoroutine(result) and getcoroutinestate(result) == CORO_CREATED:
+            result.close()
+
     # Run a permitted handler without blocking the event loop.
     async def _invoke_capability(self, *, model: str, name: str, arguments: dict[str, object]) -> object:
         handler = self._capabilities.resolve_granted(name, model=model)  # Checked against this model's grants.
@@ -80,7 +93,14 @@ class Axon:
 
         work = asyncio.to_thread(handler, **arguments)  # Run blocking handlers in a worker thread.
         task = self._lifecycle.track(asyncio.create_task(work))
-        result = await asyncio.shield(task)  # Caller cancellation leaves the worker tracked.
+        try:
+            result = await wait_for_result(task)
+        except asyncio.CancelledError:
+            if task.done():
+                self._discard_tool_result(task)
+            else:
+                task.add_done_callback(self._discard_tool_result)
+            raise  # The lifecycle still waits for the worker during shutdown.
 
         # A synchronous wrapper may still return an awaitable.
         if isawaitable(result):
@@ -91,7 +111,7 @@ class Axon:
     # Load the models marked for startup.
     async def create(self) -> None:
         # Keep shutdown from unloading models during startup.
-        with self._lifecycle.request():
+        with axon_errors("Model startup"), self._lifecycle.request():
             await self._manager.load_all()
 
     # Scope instructions to one request without changing the session.
@@ -121,7 +141,7 @@ class Axon:
     # Keep the request active until the caller finishes the turn.
     @asynccontextmanager
     async def _turn(self, session: Conversation | None) -> AsyncIterator[int | None]:
-        with self._lifecycle.request():
+        with axon_errors("Request"), self._lifecycle.request():
             if session is None:
                 yield None
                 return
@@ -160,7 +180,7 @@ class Axon:
             )
 
             task = self._lifecycle.track(asyncio.create_task(work))  # Shutdown waits for the token counter.
-            return await asyncio.shield(task)
+            return await wait_for_result(task)
 
         prepared = await coordinator.run("context", prepare)
         return resource, cast(list[Message], prepared)
@@ -233,11 +253,12 @@ class Axon:
             ):
                 raise ValidationError("Tool arguments must be a dictionary with string keys.")
 
-            return await self._invoke_capability(
-                model=model,
-                name=name,
-                arguments=arguments,
-            )
+            with axon_errors(f"Capability '{name}'"):
+                return await self._invoke_capability(
+                    model=model,
+                    name=name,
+                    arguments=arguments,
+                )
 
         try:
             return await generate_with_tools(
@@ -322,5 +343,6 @@ class Axon:
 
     # Wait for active requests and workers before releasing models.
     async def shutdown(self) -> None:
-        await self._lifecycle.drain()
-        await self._manager.unload_all()
+        with axon_errors("Shutdown"):
+            await self._lifecycle.drain()
+            await self._manager.unload_all()

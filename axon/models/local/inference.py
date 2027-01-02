@@ -11,6 +11,7 @@ from transformers import (
 )
 
 from .tokenizer import encode, decode
+from ...core.errors import axon_errors
 from ...settings.models import GenerationConfig
 
 
@@ -31,6 +32,7 @@ class StopOnSignal(StoppingCriteria):
 
 
 # Generate a reply without tracking gradients and return only the new text.
+@axon_errors("Local text generation")
 @torch.inference_mode()
 def generate_text(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, text: str, settings: GenerationConfig, streamer: AsyncTextIteratorStreamer | None = None, *, stop: Event | None = None) -> str:
     inputs = encode(tokenizer, text).to(model.device)  # Prompt tensors on the model's device.

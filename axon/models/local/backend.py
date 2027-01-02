@@ -6,6 +6,8 @@ from threading import Event
 
 from transformers import PreTrainedModel, PreTrainedTokenizerBase
 
+from ...core.errors import axon_errors
+from ...core.lifecycle import wait_for_result
 from ...core.types import Message
 from ...settings.models import GenerationConfig, ModelConfig
 from .device import resolve_device, resolve_dtype
@@ -21,6 +23,7 @@ class LocalChat:
     tokenizer: PreTrainedTokenizerBase  # Tokenizer from the same model directory.
 
     # Count tokens using the same template and special tokens as generation.
+    @axon_errors("Counting prompt tokens")
     def count_tokens(self, messages: list[Message]) -> int:
         prompt = format_chat(self.tokenizer, messages)
 
@@ -38,7 +41,8 @@ class LocalChat:
         worker = asyncio.create_task(asyncio.to_thread(produce))
 
         try:
-            return await asyncio.shield(worker)  # Keep the worker alive until it can stop safely.
+            with axon_errors("Local generation"):
+                return await wait_for_result(worker)
         except asyncio.CancelledError:
             stop.set()
             await asyncio.gather(worker, return_exceptions=True)
@@ -47,7 +51,8 @@ class LocalChat:
     # Pause generation while the consumer processes each visible chunk.
     async def stream(self, messages: Sequence[Message], settings: GenerationConfig) -> AsyncGenerator[str, None]:
         stop = Event()  # Shared by the streamer and the stopping criterion.
-        streamer = CheckpointStreamer(self.tokenizer, stop)  # Bridges the thread and event loop.
+        with axon_errors("Starting local streaming"):
+            streamer = CheckpointStreamer(self.tokenizer, stop)  # Bridges the thread and event loop.
 
         # Feed generated text to the asynchronous consumer from a worker thread.
         def produce() -> None:
@@ -68,13 +73,14 @@ class LocalChat:
         worker = asyncio.create_task(asyncio.to_thread(produce))
 
         try:
-            async for chunk in streamer:
-                # Resume the worker when the consumer requests the next chunk.
-                if chunk:
-                    yield chunk
-                    streamer.resume.set()
+            with axon_errors("Local streaming"):
+                async for chunk in streamer:
+                    # Resume the worker when the consumer requests the next chunk.
+                    if chunk:
+                        yield chunk
+                        streamer.resume.set()
 
-            await asyncio.shield(worker)  # Surface errors after the stream ends.
+                await wait_for_result(worker)  # Surface errors after the stream ends.
         finally:
             stop.set()
             streamer.resume.set()  # Release a worker paused on the last chunk.
@@ -98,7 +104,8 @@ class PyTorchBackend:
 
             return LocalChat(model, tokenizer)
 
-        return await asyncio.to_thread(load_local)
+        with axon_errors("Loading a local model"):
+            return await asyncio.to_thread(load_local)
 
     # Leave resource release to the manager once active workers finish.
     async def unload(self, model: LocalChat) -> None:
