@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import TypedDict
 
-from ..core.validation import validate_config_text, validate_config_bool
+from ..core.validation import require_config_float, validate_config_bool, validate_config_int, validate_config_text, validate_config_type
 
 
 # Control how a text provider selects tokens and limits reply length.
@@ -14,9 +14,18 @@ class GenerationConfig:
     repetition_penalty: float = 1.0  # Values above 1 discourage repeated tokens.
     do_sample: bool = True  # Use random sampling when enabled.
 
-    # Reject non-boolean sampling settings at construction.
+    # Validate sampling controls before loading a model or starting a request.
     def __post_init__(self) -> None:
         validate_config_bool(self.do_sample, "generation.do_sample")
+        validate_config_int(self.max_new_tokens, "generation.max_new_tokens", minimum=1)
+        validate_config_int(self.top_k, "generation.top_k", minimum=0)
+
+        temperature = require_config_float(self.temperature, "generation.temperature", allow_zero=not self.do_sample)
+        top_p = require_config_float(self.top_p, "generation.top_p", allow_zero=True, maximum=1.0)
+        penalty = require_config_float(self.repetition_penalty, "generation.repetition_penalty")
+        object.__setattr__(self, "temperature", temperature)
+        object.__setattr__(self, "top_p", top_p)
+        object.__setattr__(self, "repetition_penalty", penalty)
 
 
 # Describe how to locate a provider adapter and its dependency.
@@ -57,11 +66,14 @@ class ModelConfig:
     enabled: bool = True  # Allow the client to select this model.
     api: APIConfig | None = None  # Connection details for remote inference.
 
-    # Validate the backend name and startup switches.
+    # Validate the backend name, context length, and startup switches.
     def __post_init__(self) -> None:
         validate_config_text(self.backend, "Backend")
+        validate_config_int(self.context_length, "model.context_length", minimum=1)
         validate_config_bool(self.load_on_startup, "model.load_on_startup")
         validate_config_bool(self.enabled, "model.enabled")
+        if self.api is not None:
+            validate_config_type(self.api, "model.api", APIConfig)
 
 
 # Override only the generation settings that differ from the defaults.

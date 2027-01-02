@@ -3,6 +3,8 @@ from pathlib import Path
 from typing import TypedDict
 from uuid import uuid4
 
+from ..core.validation import require_config_path
+
 
 # Group an instance's identity and storage locations.
 @dataclass(frozen=True, slots=True)
@@ -15,6 +17,15 @@ class InstanceConfig:
     _memory_path: Path | None = None  # Optional memory directory.
     _log_path: Path | None = None  # Optional log directory.
     _voice_path: Path | None = None  # Optional voice directory.
+
+    # Normalize direct inputs without rebasing paths already resolved by resolve_config().
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "directory", require_config_path(self.directory, "instance.directory"))
+
+        for key in ("model_path", "memory_path", "log_path", "voice_path"):
+            value = getattr(self, f"_{key}")
+            if value is not None:
+                object.__setattr__(self, f"_{key}", require_config_path(value, f"instance.{key}"))
 
     # Use the instance's weights folder unless the caller chose another path.
     @property

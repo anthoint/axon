@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import TypedDict
 
-from ..core.validation import validate_config_bool, validate_config_int
+from ..core.validation import validate_config_bool, validate_config_duration, validate_config_int, validate_config_type
 
 
 # Set independent streaming deadlines in seconds.
@@ -10,6 +10,12 @@ class StreamTimeoutConfig:
     first_chunk_timeout: float = 60.0  # Time to the first nonempty chunk.
     idle_timeout: float = 5.0  # Wait for each subsequent chunk.
     checkpoint_wait_timeout: float = 60.0  # Time allowed for each chunk callback.
+
+    # Check every deadline before the stream can emit its first chunk.
+    def __post_init__(self) -> None:
+        validate_config_duration(self.first_chunk_timeout, "stream.first_chunk_timeout")
+        validate_config_duration(self.idle_timeout, "stream.idle_timeout")
+        validate_config_duration(self.checkpoint_wait_timeout, "stream.checkpoint_wait_timeout")
 
 
 # Control model loading, requests, and stream behavior.
@@ -23,11 +29,14 @@ class RuntimeConfig:
     text_stream: StreamTimeoutConfig = field(default_factory=StreamTimeoutConfig)  # Text generation deadlines.
     audio_stream: StreamTimeoutConfig = field(default_factory=StreamTimeoutConfig)  # Reserved for audio.
 
-    # Validate the worker limit and runtime switches.
+    # Validate the worker limit, request timeout, and runtime switches.
     def __post_init__(self) -> None:
         validate_config_int(self.max_workers, "runtime.max_workers", minimum=1)
+        validate_config_duration(self.request_timeout, "runtime.request_timeout")
         validate_config_bool(self.enable_streaming, "runtime.enable_streaming")
         validate_config_bool(self.enable_interruption, "runtime.enable_interruption")
+        validate_config_type(self.text_stream, "runtime.text_stream", StreamTimeoutConfig)
+        validate_config_type(self.audio_stream, "runtime.audio_stream", StreamTimeoutConfig)
 
 
 # Set console and file logging preferences for the application.
@@ -55,9 +64,11 @@ class CheckpointConfig:
     retry_delay: float = 1.0  # Seconds to wait between attempts.
     allow_fallback: bool = False  # Allow a supplied fallback after retries run out.
 
-    # Zero retries permits only the initial attempt.
+    # Allow immediate retries while keeping each attempt's timeout positive.
     def __post_init__(self) -> None:
+        validate_config_duration(self.timeout, "checkpoint.timeout")
         validate_config_int(self.retries, "checkpoint.retries", minimum=0)
+        validate_config_duration(self.retry_delay, "checkpoint.retry_delay", allow_zero=True)
         validate_config_bool(self.allow_fallback, "checkpoint.allow_fallback")
 
 

@@ -23,9 +23,10 @@ from .settings.runtime import (
     RuntimeConfig,
     RuntimeSettings,
     StreamTimeoutConfig,
+    StreamTimeoutSettings,
 )
-from .core.validation import validate_config_section, validate_config_text, validate_model_api
-from .core.errors import ConfigurationError, MissingConfigurationError
+from .core.validation import require_config_path, validate_config_section, validate_config_text, validate_config_type, validate_model_api
+from .core.errors import ConfigurationError, MissingConfigurationError, axon_errors
 
 
 _DEFAULT_CHECKPOINTS = {  # Per-attempt limits in seconds.
@@ -47,7 +48,24 @@ class Config:
     providers: Mapping[str, ProviderConfig] = field(default_factory=dict)  # Adapters by name.
 
     # Freeze snapshots so callers cannot change a shared configuration.
+    @axon_errors("Configuration snapshot", error_type=ConfigurationError)
     def __post_init__(self) -> None:
+        validate_config_type(self.instance, "instance", InstanceConfig)
+        validate_config_type(self.generation, "generation", GenerationConfig)
+        validate_config_type(self.runtime, "runtime", RuntimeConfig)
+        validate_config_type(self.logging, "logging", LoggingConfig)
+
+        # Direct Config callers must supply resolved objects for each named entry.
+        for section, entries, expected in (
+            ("models", self.models, ModelConfig),
+            ("providers", self.providers, ProviderConfig),
+            ("checkpoints", self.checkpoints, CheckpointConfig),
+        ):
+            validate_config_type(entries, section, Mapping)
+            for name, entry in entries.items():
+                validate_config_text(name, f"{section} key")
+                validate_config_type(entry, f"{section}.{name}", expected)
+
         policies = {**_DEFAULT_CHECKPOINTS, **self.checkpoints}  # Overrides win.
 
         object.__setattr__(self, "models", MappingProxyType(dict(self.models)))
@@ -68,10 +86,12 @@ class ConfigSettings(TypedDict, total=False):
 
 # Turn nested timeout overrides into separate text and audio policies.
 def _resolve_runtime(settings: RuntimeSettings) -> RuntimeConfig:
+    validate_config_section(settings, "runtime", RuntimeSettings)
     values: dict[str, Any] = dict(settings)  # Leave the caller's dictionary untouched.
 
     for key in ("text_stream", "audio_stream"):
         if key in values:
+            validate_config_section(values[key], f"runtime.{key}", StreamTimeoutSettings)
             values[key] = StreamTimeoutConfig(**values[key])
 
     return RuntimeConfig(**values)
@@ -79,13 +99,15 @@ def _resolve_runtime(settings: RuntimeSettings) -> RuntimeConfig:
 
 # Resolve each storage path relative to the instance directory.
 def _resolve_instance(settings: InstanceSettings, *, base_dir: Path) -> InstanceConfig:
+    validate_config_section(settings, "instance", InstanceSettings)
     values: dict[str, Any] = dict(settings)
-    directory = base_dir / values.pop("directory", "instances/default")  # Root for relative paths.
+    root = values.pop("directory", "instances/default")
+    directory = base_dir / require_config_path(root, "instance.directory")
 
     # Match public path keys to the private overrides used by InstanceConfig.
     for key in ("model_path", "memory_path", "log_path", "voice_path"):
         if key in values:
-            values[f"_{key}"] = directory / values.pop(key)
+            values[f"_{key}"] = directory / require_config_path(values.pop(key), f"instance.{key}")
 
     return InstanceConfig(directory=directory, **values)
 
@@ -115,6 +137,7 @@ def _resolve_model(name: str, settings: ModelSettings, *, local_backend: str = "
 
 # Preserve built-in checkpoint limits when only some fields change.
 def _resolve_checkpoint(name: str, settings: CheckpointSettings) -> CheckpointConfig:
+    validate_config_text(name, "Checkpoint name")
     validate_config_section(settings, f"checkpoints.{name}", CheckpointSettings)
     default = _DEFAULT_CHECKPOINTS.get(name)
 
@@ -148,6 +171,7 @@ def _resolve_provider(name: str, settings: ProviderSettings) -> ProviderConfig:
 
 
 # Resolve partial settings once or reuse an existing configuration.
+@axon_errors("Configuration resolution", error_type=ConfigurationError)
 def resolve_config(settings: ConfigSettings | Config | None = None, *, base_dir: Path | None = None) -> Config:
     if isinstance(settings, Config):
         return settings
@@ -168,11 +192,13 @@ def resolve_config(settings: ConfigSettings | Config | None = None, *, base_dir:
 
     generation = settings.get("generation", {})
     validate_config_section(generation, "generation", GenerationSettings)
+    logging = settings.get("logging", {})
+    validate_config_section(logging, "logging", LoggingSettings)
 
     return Config(
         instance=_resolve_instance(
             settings.get("instance", {}),
-            base_dir=base_dir or Path.cwd(),  # Use the working directory when no root is supplied.
+            base_dir=Path.cwd() if base_dir is None else require_config_path(base_dir, "base_dir"),
         ),
         models={
             name: _resolve_model(name, options)
@@ -180,7 +206,7 @@ def resolve_config(settings: ConfigSettings | Config | None = None, *, base_dir:
         },
         generation=GenerationConfig(**generation),
         runtime=_resolve_runtime(settings.get("runtime", {})),
-        logging=LoggingConfig(**settings.get("logging", {})),
+        logging=LoggingConfig(**logging),
         checkpoints={
             name: _resolve_checkpoint(name, options)
             for name, options in settings.get("checkpoints", {}).items()
