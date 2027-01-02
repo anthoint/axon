@@ -101,12 +101,7 @@ class Axon:
         return RequestContext(instructions=instructions)
 
     # Build the current turn before adding any conversation history.
-    def _prepare_request(
-        self,
-        text: str,
-        model: str | None,
-        context: RequestContext | None
-    ) -> tuple[str, list[Message]]:
+    def _prepare_request(self, text: str, model: str | None, context: RequestContext | None) -> tuple[str, list[Message]]:
         require_text(text, "Message must be a non-empty string.")
 
         selected = self._select_model(model)
@@ -139,13 +134,7 @@ class Axon:
                 yield revision
 
     # Load the selected model and prepare its prompt under separate checkpoints.
-    async def _load_turn(
-        self,
-        model: str,
-        messages: list[Message],
-        session: Conversation | None,
-        coordinator: Coordinator,
-    ) -> tuple[object, list[Message]]:
+    async def _load_turn(self, model: str, messages: list[Message], session: Conversation | None, coordinator: Coordinator) -> tuple[object, list[Message]]:
         resource = await coordinator.run(
             "model",
             lambda: self._manager.load(model),
@@ -177,26 +166,19 @@ class Axon:
         return resource, cast(list[Message], prepared)
 
     # Generate a complete reply and save it only after validation.
-    async def execute(
-        self,
-        text: str,
-        *,
-        model: str | None = None,
-        context: RequestContext | None = None,
-        session: Conversation | None = None,
-    ) -> str:
+    async def execute(self, text: str, *, model: str | None = None, context: RequestContext | None = None, session: Conversation | None = None) -> str:
         async with self._turn(session) as revision:
             model, messages = self._prepare_request(text, model, context)
 
             tools = self._capabilities.granted_names(model)  # Permissions at the start of the turn.
-            policies = self.config.checkpoints.copy()  # Keep retry changes local to this request.
+            policies = self.config.checkpoints
 
             # Retrying generation could repeat a tool's external action.
             if tools:
-                policies["generation"] = replace(
-                    policies["generation"],
-                    retries=0,
-                )
+                policies = {
+                    **policies,
+                    "generation": replace(policies["generation"], retries=0),
+                }
 
             coordinator = Coordinator(policies)  # Fresh checkpoints for each request.
 
@@ -227,13 +209,7 @@ class Axon:
             return reply
 
     # Choose the provider's generation method based on tool access.
-    async def _generate(
-        self,
-        resource: object,
-        model: str,
-        messages: list[Message],
-        tools: frozenset[str],
-    ) -> str:
+    async def _generate(self, resource: object, model: str, messages: list[Message], tools: frozenset[str]) -> str:
         generate = getattr(resource, "generate", None)
 
         if not iscoroutinefunction(generate):
@@ -274,15 +250,7 @@ class Axon:
             active = False  # Reject later calls through a retained callback.
 
     # Stream one reply and save the turn only after the stream finishes.
-    async def stream(
-        self,
-        text: str,
-        *,
-        model: str | None = None,
-        context: RequestContext | None = None,
-        session: Conversation | None = None,
-        on_chunk: Callable[[str], Awaitable[None]] | None = None,
-    ) -> AsyncGenerator[str, None]:
+    async def stream(self, text: str, *, model: str | None = None, context: RequestContext | None = None, session: Conversation | None = None, on_chunk: Callable[[str], Awaitable[None]] | None = None) -> AsyncGenerator[str, None]:
         async with self._turn(session) as revision:
             runtime = self.config.runtime  # Timeouts and switches for this client.
 

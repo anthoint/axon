@@ -21,12 +21,7 @@ class StopOnSignal(StoppingCriteria):
         self.stop = stop  # Set by the local backend on cancellation.
 
     # Return one stop decision per sequence on the same device as the inputs.
-    def __call__(
-        self,
-        input_ids: torch.LongTensor,
-        scores: tuple[torch.Tensor, ...] | None,
-        **kwargs: object,
-    ) -> torch.BoolTensor:
+    def __call__(self, input_ids: torch.LongTensor, scores: tuple[torch.Tensor, ...] | None, **kwargs: object) -> torch.BoolTensor:
         return torch.full(
             (input_ids.shape[0],),
             self.stop.is_set(),
@@ -37,15 +32,7 @@ class StopOnSignal(StoppingCriteria):
 
 # Generate a reply without tracking gradients and return only the new text.
 @torch.inference_mode()
-def generate_text(
-    model: PreTrainedModel,
-    tokenizer: PreTrainedTokenizerBase,
-    text: str,
-    settings: GenerationConfig,
-    streamer: AsyncTextIteratorStreamer | None = None,
-    *,
-    stop: Event | None = None,
-) -> str:
+def generate_text(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, text: str, settings: GenerationConfig, streamer: AsyncTextIteratorStreamer | None = None, *, stop: Event | None = None) -> str:
     inputs = encode(tokenizer, text).to(model.device)  # Prompt tensors on the model's device.
     prompt_length = inputs["input_ids"].shape[1]  # Offset of the first generated token.
     criteria = StoppingCriteriaList()  # Per-request stopping rules.

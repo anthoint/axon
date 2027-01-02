@@ -30,12 +30,5 @@ class TextProvider(Protocol):
 # Extend text generation with access to developer-defined tools.
 class ToolProvider(TextProvider, Protocol):
     # Request a permitted tool through the callback for this turn.
-    async def generate_with_tools(
-        self,
-        messages: Sequence[Message],
-        settings: GenerationConfig,
-        *,
-        tools: frozenset[str],
-        invoke: Callable[[str, dict[str, object]], Awaitable[object]]
-    ) -> str:
+    async def generate_with_tools(self, messages: Sequence[Message], settings: GenerationConfig, *, tools: frozenset[str], invoke: Callable[[str, dict[str, object]], Awaitable[object]]) -> str:
         ...

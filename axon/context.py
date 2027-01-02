@@ -5,13 +5,7 @@ from .core.types import Message
 
 
 # Keep the newest complete turns that fit alongside the current request.
-def trim_history(
-    messages: list[Message],
-    count_tokens: Callable[[list[Message]], int],
-    *,
-    context_length: int,
-    max_new_tokens: int
-) -> list[Message]:
+def trim_history(messages: list[Message], count_tokens: Callable[[list[Message]], int], *, context_length: int, max_new_tokens: int) -> list[Message]:
     if not 0 < max_new_tokens < context_length:
         raise ConfigurationError("max_new_tokens must be positive and below context_length.")
 

@@ -21,12 +21,7 @@ async def _next_text(source: AsyncGenerator[str, None]) -> str | None:
 
 
 # Apply separate deadlines to the first chunk, later chunks, and callbacks.
-async def stream_text(
-    source: AsyncGenerator[str, None],
-    timeouts: StreamTimeoutConfig,
-    *,
-    on_chunk: Callable[[str], Awaitable[None]] | None = None
-) -> AsyncGenerator[str, None]:
+async def stream_text(source: AsyncGenerator[str, None], timeouts: StreamTimeoutConfig, *, on_chunk: Callable[[str], Awaitable[None]] | None = None) -> AsyncGenerator[str, None]:
     timeout = timeouts.first_chunk_timeout  # Initial wait for visible text.
 
     # Close the provider's generator on completion, cancellation, or early exit.

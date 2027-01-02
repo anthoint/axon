@@ -1,5 +1,7 @@
 from dataclasses import MISSING, dataclass, field, fields, replace
+from collections.abc import Mapping
 from typing import Any, TypedDict
+from types import MappingProxyType
 from pathlib import Path
 
 from .settings.instance import InstanceConfig, InstanceSettings
@@ -36,18 +38,20 @@ _DEFAULT_CHECKPOINTS = {  # Per-attempt limits in seconds.
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Config:
     instance: InstanceConfig  # Instance identity and storage paths.
-    models: dict[str, ModelConfig] = field(default_factory=dict)  # Models keyed by alias.
+    models: Mapping[str, ModelConfig] = field(default_factory=dict)  # Models keyed by alias.
     generation: GenerationConfig = field(default_factory=GenerationConfig)  # Sampling and reply limits.
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)  # Concurrency and timeout policies.
     logging: LoggingConfig = field(default_factory=LoggingConfig)  # Output preferences.
-    checkpoints: dict[str, CheckpointConfig] = field(default_factory=dict)  # Policies by step name.
-    providers: dict[str, ProviderConfig] = field(default_factory=dict)  # Adapters by name.
+    checkpoints: Mapping[str, CheckpointConfig] = field(default_factory=dict)  # Policies by step name.
+    providers: Mapping[str, ProviderConfig] = field(default_factory=dict)  # Adapters by name.
 
-    # Copy caller-owned mappings and fill in missing checkpoint policies.
+    # Freeze snapshots so callers cannot change a shared configuration.
     def __post_init__(self) -> None:
-        object.__setattr__(self, "models", self.models.copy())
-        object.__setattr__(self, "providers", self.providers.copy())
-        object.__setattr__(self, "checkpoints", _DEFAULT_CHECKPOINTS | self.checkpoints)
+        policies = {**_DEFAULT_CHECKPOINTS, **self.checkpoints}  # Overrides win.
+
+        object.__setattr__(self, "models", MappingProxyType(dict(self.models)))
+        object.__setattr__(self, "providers", MappingProxyType(dict(self.providers)))
+        object.__setattr__(self, "checkpoints", MappingProxyType(policies))
 
 
 # Accept partial configuration dictionaries from the application.
@@ -86,12 +90,7 @@ def _resolve_instance(settings: InstanceSettings, *, base_dir: Path) -> Instance
 
 
 # Choose a backend and validate it against the supplied API settings.
-def _resolve_model(
-    settings: ModelSettings,
-    *,
-    local_backend: str = "pytorch",
-    api_backend: str = "api"
-) -> ModelConfig:
+def _resolve_model(settings: ModelSettings, *, local_backend: str = "pytorch", api_backend: str = "api") -> ModelConfig:
     values: dict[str, Any] = dict(settings)
     api = values.get("api")  # Optional provider connection details.
     default = api_backend if api is not None else local_backend
