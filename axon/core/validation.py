@@ -34,6 +34,12 @@ def validate_config_bool(value: object, name: str) -> None:
         raise ConfigurationError(f"{name} must be a boolean.")
 
 
+# Require an integer above zero and reject boolean.
+def validate_positive_int(value: object, name: str) -> None:
+    if type(value) is not int or value < 1:
+        raise ConfigurationError(f"{name} must be a positive integer.")
+
+
 # Check that the selected backend and its API settings agree.
 def validate_model_api(backend: str, api: object, *, local_backend: str, api_backend: str) -> None:
     validate_config_text(backend, "Backend")

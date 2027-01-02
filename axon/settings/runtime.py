@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import TypedDict
 
-from ..core.validation import validate_config_bool
+from ..core.validation import validate_config_bool, validate_positive_int
 
 
 # Set independent streaming deadlines in seconds.
@@ -25,6 +25,7 @@ class RuntimeConfig:
 
     # Reject non-boolean runtime switches.
     def __post_init__(self) -> None:
+        validate_positive_int(self.max_workers, "runtime.max_workers")
         validate_config_bool(self.enable_streaming, "runtime.enable_streaming")
         validate_config_bool(self.enable_interruption, "runtime.enable_interruption")
 
