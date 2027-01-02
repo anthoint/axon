@@ -13,6 +13,7 @@ from .settings.models import (
     ProviderConfig,
     ProviderSettings,
     APIConfig,
+    APISettings,
 )
 from .settings.runtime import (
     CheckpointConfig,
@@ -23,7 +24,7 @@ from .settings.runtime import (
     RuntimeSettings,
     StreamTimeoutConfig,
 )
-from .core.validation import validate_config_text, validate_model_api
+from .core.validation import validate_config_section, validate_config_text, validate_model_api
 from .core.errors import ConfigurationError, MissingConfigurationError
 
 
@@ -90,9 +91,16 @@ def _resolve_instance(settings: InstanceSettings, *, base_dir: Path) -> Instance
 
 
 # Choose a backend and validate it against the supplied API settings.
-def _resolve_model(settings: ModelSettings, *, local_backend: str = "pytorch", api_backend: str = "api") -> ModelConfig:
+def _resolve_model(name: str, settings: ModelSettings, *, local_backend: str = "pytorch", api_backend: str = "api") -> ModelConfig:
+    validate_config_text(name, "Model name")
+    path = f"models.{name}"  # Include the model alias in configuration errors.
+    validate_config_section(settings, path, ModelSettings)
+
     values: dict[str, Any] = dict(settings)
     api = values.get("api")  # Optional provider connection details.
+    if api is not None:
+        validate_config_section(api, f"{path}.api", APISettings)
+
     default = api_backend if api is not None else local_backend
     backend = values.setdefault("backend", default)  # An explicit selection takes priority.
 
@@ -107,6 +115,7 @@ def _resolve_model(settings: ModelSettings, *, local_backend: str = "pytorch", a
 
 # Preserve built-in checkpoint limits when only some fields change.
 def _resolve_checkpoint(name: str, settings: CheckpointSettings) -> CheckpointConfig:
+    validate_config_section(settings, f"checkpoints.{name}", CheckpointSettings)
     default = _DEFAULT_CHECKPOINTS.get(name)
 
     # Custom checkpoints start with the generic policy defaults.
@@ -157,16 +166,19 @@ def resolve_config(settings: ConfigSettings | Config | None = None, *, base_dir:
         if not isinstance(section, dict):
             raise ConfigurationError(f"Section '{name}' must be a dictionary.")
 
+    generation = settings.get("generation", {})
+    validate_config_section(generation, "generation", GenerationSettings)
+
     return Config(
         instance=_resolve_instance(
             settings.get("instance", {}),
             base_dir=base_dir or Path.cwd(),  # Use the working directory when no root is supplied.
         ),
         models={
-            name: _resolve_model(options)
+            name: _resolve_model(name, options)
             for name, options in settings.get("models", {}).items()
         },
-        generation=GenerationConfig(**settings.get("generation", {})),
+        generation=GenerationConfig(**generation),
         runtime=_resolve_runtime(settings.get("runtime", {})),
         logging=LoggingConfig(**settings.get("logging", {})),
         checkpoints={

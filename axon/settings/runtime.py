@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import TypedDict
 
-from ..core.validation import validate_config_bool, validate_positive_int
+from ..core.validation import validate_config_bool, validate_config_int
 
 
 # Set independent streaming deadlines in seconds.
@@ -23,9 +23,9 @@ class RuntimeConfig:
     text_stream: StreamTimeoutConfig = field(default_factory=StreamTimeoutConfig)  # Text generation deadlines.
     audio_stream: StreamTimeoutConfig = field(default_factory=StreamTimeoutConfig)  # Reserved for audio.
 
-    # Reject non-boolean runtime switches.
+    # Validate the worker limit and runtime switches.
     def __post_init__(self) -> None:
-        validate_positive_int(self.max_workers, "runtime.max_workers")
+        validate_config_int(self.max_workers, "runtime.max_workers", minimum=1)
         validate_config_bool(self.enable_streaming, "runtime.enable_streaming")
         validate_config_bool(self.enable_interruption, "runtime.enable_interruption")
 
@@ -55,8 +55,9 @@ class CheckpointConfig:
     retry_delay: float = 1.0  # Seconds to wait between attempts.
     allow_fallback: bool = False  # Allow a supplied fallback after retries run out.
 
-    # Require explicit permission to use a fallback.
+    # Zero retries permits only the initial attempt.
     def __post_init__(self) -> None:
+        validate_config_int(self.retries, "checkpoint.retries", minimum=0)
         validate_config_bool(self.allow_fallback, "checkpoint.allow_fallback")
 
 

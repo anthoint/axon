@@ -34,10 +34,20 @@ def validate_config_bool(value: object, name: str) -> None:
         raise ConfigurationError(f"{name} must be a boolean.")
 
 
-# Require an integer above zero and reject boolean.
-def validate_positive_int(value: object, name: str) -> None:
-    if type(value) is not int or value < 1:
-        raise ConfigurationError(f"{name} must be a positive integer.")
+# Require an integer at or above the setting's minimum, excluding booleans.
+def validate_config_int(value: object, name: str, *, minimum: int) -> None:
+    if type(value) is not int or value < minimum:
+        raise ConfigurationError(f"{name} must be an integer of at least {minimum}.")
+
+
+# Check the public TypedDict keys before unpacking a section into a dataclass.
+def validate_config_section(value: object, path: str, schema: type) -> None:
+    if not isinstance(value, dict):
+        raise ConfigurationError(f"'{path}' must be a dictionary.")
+
+    for key in value:
+        if key not in schema.__annotations__:
+            raise ConfigurationError(f"Unknown setting '{path}.{key}'.")
 
 
 # Check that the selected backend and its API settings agree.
